@@ -17,6 +17,7 @@ def run_pipeline(
     no_support: bool = False,
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
+    keep_temp: bool = False,
 ) -> List[OrcamentoMesa]:
     """Função principal importável diretamente pela GUI do sistema maior."""
     gcode_files = slice_3mf(
@@ -49,7 +50,13 @@ def run_pipeline(
 
         return resultados
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if not keep_temp:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            # Remove a pasta raiz ./tmp se estiver vazia
+            try:
+                work_dir.parent.rmdir()
+            except OSError:
+                pass
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -90,6 +97,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Caminho manual para o executável do OrcaSlicer (útil no Windows)",
     )
     parser.add_argument(
+        "--keep-temp",
+        action="store_true",
+        help="Mantém os arquivos temporários (.gcode e logs) em ./tmp após a execução",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -106,6 +118,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             no_support=args.no_support,
             orca_path=args.orca_path,
             presets_dir=args.presets_dir,
+            keep_temp=args.keep_temp,
         )
     except Exception as exc:
         print(f"Erro: {exc}", file=sys.stderr)

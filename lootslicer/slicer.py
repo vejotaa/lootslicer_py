@@ -3,7 +3,7 @@ import os
 import platform
 import shutil
 import subprocess
-import tempfile
+import uuid
 import zipfile
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -92,7 +92,12 @@ def _prepare_k1c_presets(
                 elif p_type == "filament" or "filament" in parts:
                     filament_data = content
     else:
-        for fname, target in (("machine.json", "m"), ("printer.json", "m"), ("process.json", "p"), ("filament.json", "f")):
+        for fname, target in (
+            ("machine.json", "m"),
+            ("printer.json", "m"),
+            ("process.json", "p"),
+            ("filament.json", "f"),
+        ):
             fpath = presets_dir / fname
             if fpath.is_file():
                 loaded = json.loads(fpath.read_text(encoding="utf-8"))
@@ -111,23 +116,56 @@ def _prepare_k1c_presets(
 
     if not machine_data:
         machine_data = {
-            "inherits": "Creality K1C 0.4 nozzle",
             "printer_model": "Creality K1C",
             "nozzle_diameter": ["0.4"],
             "printer_extruder_id": ["1"],
             "printer_extruder_variant": ["Direct Drive Standard"],
             "printer_settings_id": "lootslicer_k1c_machine",
         }
-    if not process_data:
-        process_data = {
-            "inherits": "0.20mm Standard @Creality K1C",
-            "print_settings_id": "lootslicer_k1c_process",
-        }
-    if not filament_data:
-        filament_data = {
-            "inherits": "Creality Generic PLA @K1C",
-            "filament_settings_id": ["lootslicer_k1c_filament"],
-        }
+
+    # Base de velocidades e parâmetros padrão da Creality K1C (0.20mm Standard)
+    k1c_process_defaults = {
+        "layer_height": "0.2",
+        "initial_layer_print_height": "0.2",
+        "wall_loops": "2",
+        "top_shell_layers": "4",
+        "bottom_shell_layers": "3",
+        "sparse_infill_density": "15%",
+        "sparse_infill_pattern": "grid",
+        "outer_wall_speed": "200",
+        "inner_wall_speed": "300",
+        "sparse_infill_speed": "270",
+        "internal_solid_infill_speed": "250",
+        "top_surface_speed": "200",
+        "travel_speed": "500",
+        "initial_layer_speed": "50",
+        "initial_layer_infill_speed": "105",
+        "default_acceleration": "12000",
+        "outer_wall_acceleration": "5000",
+        "inner_wall_acceleration": "5000",
+        "travel_acceleration": "12000",
+        "print_settings_id": "lootslicer_k1c_process",
+    }
+    merged_process = {**k1c_process_defaults, **process_data}
+    # Se o bundle exportado tinha 0.08mm SuperDetail por acidente, mantém 0.20mm padrão caso não haja outro processo
+    if merged_process.get("layer_height") == "0.08" and len(process_data) <= 10:
+        merged_process["layer_height"] = "0.2"
+    process_data = merged_process
+
+    # Garante diâmetro 1.75mm e densidade PLA padrão (evita fallback de 2.85mm do OrcaSlicer)
+    k1c_filament_defaults = {
+        "filament_type": ["PLA"],
+        "filament_diameter": ["1.75"],
+        "filament_density": ["1.24"],
+        "filament_cost": ["125"],
+        "nozzle_temperature": ["220"],
+        "nozzle_temperature_initial_layer": ["220"],
+        "hot_plate_temp": ["55"],
+        "hot_plate_temp_initial_layer": ["55"],
+        "filament_max_volumetric_speed": ["23"],
+        "filament_settings_id": ["lootslicer_k1c_filament"],
+    }
+    filament_data = {**k1c_filament_defaults, **filament_data}
 
     for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
@@ -162,27 +200,30 @@ def slice_3mf(
     no_support: bool = False,
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
+    temp_root: Optional[Path] = None,
 ) -> List[Path]:
     """
     Fatia todas as mesas (plates) de um .3mf ou .stl forçando os presets da K1C
-    e retorna a lista de arquivos .gcode gerados.
+    dentro de uma pasta temporária no próprio repositório e retorna os .gcode gerados.
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
 
+    repo_root = Path(__file__).resolve().parent.parent
     if presets_dir is None:
-        presets_dir = Path(__file__).resolve().parent.parent / "presets"
+        presets_dir = repo_root / "presets"
+    if temp_root is None:
+        temp_root = repo_root / "tmp"
 
     orca_bin = find_orca_slicer(orca_path)
     resources_dir = find_orca_resources(orca_bin)
 
-    work_dir = Path(tempfile.mkdtemp(prefix="lootslicer_"))
+    work_dir = temp_root / f"run_{uuid.uuid4().hex[:8]}"
     output_dir = work_dir / "gcode_out"
     datadir = work_dir / "orca_data"
     (datadir / "system").mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Vincula profiles/ como somente-leitura dentro de work_dir mantendo cwd gravável para o 00000.log
     if resources_dir and (resources_dir / "profiles").is_dir():
         try:
             (work_dir / "profiles").symlink_to(resources_dir / "profiles", target_is_directory=True)
