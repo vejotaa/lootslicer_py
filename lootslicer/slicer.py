@@ -129,7 +129,7 @@ def _prepare_k1c_presets(
             "filament_settings_id": ["lootslicer_k1c_filament"],
         }
 
-    for cfg, cfg_type, cfg_name in (
+for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
         (process_data, "process", "lootslicer_k1c_process"),
         (filament_data, "filament", "lootslicer_k1c_filament"),
@@ -138,8 +138,7 @@ def _prepare_k1c_presets(
         cfg["type"] = cfg_type
         cfg["name"] = cfg_name
         cfg["instantiation"] = "true"
-        if not cfg.get("inherits"):
-            cfg.pop("inherits", None)
+        cfg.pop("inherits", None)
 
     if no_support:
         process_data["enable_support"] = "0"
