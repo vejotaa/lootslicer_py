@@ -72,6 +72,18 @@ def run_pipeline(
                 pass
 
 
+def _format_plate_block(r: OrcamentoMesa) -> str:
+    """Formata uma mesa em duas colunas (Mesa/número à esquerda, dados à direita)."""
+    num_str = f"{r.mesa:02d}".center(4)
+    line_top = f"Mesa │ Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g"
+    line_bot = (
+        f"{num_str} │ Custo: R$ {r.custo:.2f} | Líquido: R$ {r.valor_base:.2f} | "
+        f"Venda: R$ {r.valor_venda:.2f} | Taxa Shopee: R$ {r.taxa_shopee:.2f} | "
+        f"Lucro: R$ {r.lucro_liquido:.2f} | Margem: {r.margem:.1f}%"
+    )
+    return f"{line_top}\n{line_bot}"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     default_presets_dir = Path(__file__).resolve().parent.parent / "presets"
 
@@ -171,16 +183,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"Filamento: {first.filamento} | Suporte: {first.suporte}"
     )
 
-    blocos = []
-    for r in resultados:
-        blocos.append(
-            f"Mesa {r.mesa} | Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g\n"
-            f"Custo: R$ {r.custo:.2f} | Líquido: R$ {r.valor_base:.2f} | "
-            f"Venda: R$ {r.valor_venda:.2f} | Taxa Shopee: R$ {r.taxa_shopee:.2f} | "
-            f"Lucro: R$ {r.lucro_liquido:.2f} | Margem: {r.margem:.1f}%"
-        )
-
-    print(header + "\n" + "\n\n".join(blocos))
+    blocos = [_format_plate_block(r) for r in resultados]
+    print(header + "\n\n" + "\n\n".join(blocos))
     return 0
 
 
