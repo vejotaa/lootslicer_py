@@ -1,31 +1,41 @@
 # Python bytecode & cache
-__pycache__/
+
+pycache/
 *.py[cod]
 *$py.class
 *.so
 
 # Ambientes virtuais (caso venha a criar algum)
+
 .venv/
 venv/
 env/
 
 # Distribuição e empacotamento
+
 build/
 dist/
 *.egg-info/
 
 # IDEs e editores (VS Code / Neovim)
+
 .vscode/
 *.swp
 *.swo
 *~
 
 # Arquivos de teste e saídas temporárias de fatiamento
+
 *.gcode
 tmp/
 temp/
+00000.log
+result.json
+*.log
 
 # Sistema Operacional (Linux / Windows)
+
 .DS_Store
 Thumbs.db
 desktop.ini
+.resumo
