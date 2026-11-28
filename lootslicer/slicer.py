@@ -63,16 +63,48 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
-def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Tuple[Path, dict]:
+def _populate_system_opc(presets_dir: Path, target_system_dir: Path) -> None:
     """
-    Converte projetos .3mf multi-cor (AMS/MMU) para 1 único filamento/extrusora dentro de temp_dir
-    e retorna (caminho_do_3mf_normalizado, base_project_settings).
+    Popula datadir/system com os pacotes oficiais .opc (Creality.opc, Custom.opc, OrcaFilamentLibrary.opc)
+    a partir de presets/system/ no repositório ou da instalação local do OrcaSlicer (Linux/Windows).
+    """
+    target_system_dir.mkdir(parents=True, exist_ok=True)
+
+    candidate_dirs = [presets_dir / "system", presets_dir]
+    if platform.system() == "Windows":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidate_dirs.append(Path(appdata) / "OrcaSlicer" / "system")
+    else:
+        candidate_dirs.append(Path.home() / ".config" / "OrcaSlicer" / "system")
+
+    copied_any = False
+    for src_dir in candidate_dirs:
+        if not src_dir.is_dir():
+            continue
+        for opc_file in src_dir.glob("*.opc"):
+            dest = target_system_dir / opc_file.name
+            if not dest.exists():
+                shutil.copy2(opc_file, dest)
+                copied_any = True
+        if copied_any:
+            break
+
+    if not copied_any:
+        raise FileNotFoundError(
+            "Nenhum arquivo .opc oficial (Creality.opc / OrcaFilamentLibrary.opc) encontrado em "
+            f"'{presets_dir / 'system'}' nem na pasta de configuração do OrcaSlicer."
+        )
+
+
+def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Path:
+    """
+    Converte projetos .3mf multi-cor (AMS/MMU) para 1 único filamento/extrusora dentro de temp_dir.
     """
     if not zipfile.is_zipfile(input_file):
-        return input_file, {}
+        return input_file
 
     normalized_3mf = temp_dir / "normalized_single.3mf"
-    base_settings: dict = {}
 
     single_item_list_keys = {
         "filament_colour",
@@ -121,170 +153,59 @@ def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Tuple[Pa
                     loaded["enable_prime_tower"] = "0"
                     loaded["single_extruder_multi_material"] = "0"
                     loaded["flush_volumes_matrix"] = ["0"]
-                    base_settings = loaded
                     raw_bytes = json.dumps(loaded, indent=2).encode("utf-8")
 
             zout.writestr(item, raw_bytes)
 
-    return normalized_3mf, base_settings
+    return normalized_3mf
 
 
 def _prepare_k1c_presets(
-    base_settings: dict,
-    presets_dir: Path,
     temp_dir: Path,
     no_support: bool,
 ) -> Tuple[Path, Path, Path]:
     """
-    Combina a base limpa do .3mf com os perfis oficiais da K1C em presets/,
-    garantindo 1 único filamento PLA 1.75mm, larguras de linha 0.4mm e velocidades reais da K1C.
+    Gera os 3 JSONs de usuário herdando diretamente dos perfis oficiais da Creality K1C
+    contidos em Creality.opc e OrcaFilamentLibrary.opc.
     """
-    machine_data: dict = {}
-    process_data: dict = {}
-    filament_data: dict = {}
+    machine_data = {
+        "from": "User",
+        "type": "machine",
+        "name": "lootslicer_k1c_machine",
+        "inherits": "Creality K1C 0.4 nozzle",
+        "instantiation": "true",
+    }
 
-    bundles = sorted(presets_dir.glob("*.orca_printer")) if presets_dir.is_dir() else []
-    if bundles:
-        with zipfile.ZipFile(bundles[0], "r") as zf:
-            for member in zf.namelist():
-                lower_name = member.lower()
-                if not lower_name.endswith(".json") or lower_name.endswith("bundle_structure.json"):
-                    continue
-                content = json.loads(zf.read(member).decode("utf-8", errors="replace"))
-                if not isinstance(content, dict):
-                    continue
-
-                parts = [p.lower() for p in Path(member).parts]
-                p_type = str(content.get("type", "")).lower()
-
-                if p_type in ("machine", "printer") or "printer" in parts or "machine" in parts:
-                    machine_data = content
-                elif p_type == "process" or "process" in parts:
-                    process_data = content
-                elif p_type == "filament" or "filament" in parts:
-                    filament_data = content
-    else:
-        for fname, target in (
-            ("machine.json", "m"),
-            ("printer.json", "m"),
-            ("process.json", "p"),
-            ("filament.json", "f"),
-        ):
-            fpath = presets_dir / fname
-            if fpath.is_file():
-                loaded = json.loads(fpath.read_text(encoding="utf-8"))
-                if target == "m":
-                    machine_data = loaded
-                elif target == "p":
-                    process_data = loaded
-                elif target == "f":
-                    filament_data = loaded
-
-    if not (machine_data or process_data or filament_data):
-        raise FileNotFoundError(
-            f"Nenhum preset JSON válido encontrado em '{presets_dir}'. "
-            "Exporte um pacote .orca_printer do OrcaSlicer para a pasta presets/."
-        )
-
-    def _sanitize_dict(d: dict) -> dict:
-        return {
-            k: v
-            for k, v in d.items()
-            if v is not None and not (isinstance(v, list) and len(v) == 0)
-        }
-
-    # 1. Máquina K1C (extrusora única)
-    final_machine = (
-        dict(machine_data)
-        if machine_data
-        else {
-            "printer_model": "Creality K1C",
-            "nozzle_diameter": ["0.4"],
-            "printer_extruder_id": ["1"],
-            "printer_extruder_variant": ["Direct Drive Standard"],
-        }
-    )
-    final_machine["single_extruder_multi_material"] = "0"
-
-    # 2. Processo K1C (0.20mm Standard sem ironing nem torre de purga)
-    k1c_process_defaults = {
-        "layer_height": "0.2",
-        "initial_layer_print_height": "0.2",
-        "line_width": "0.42",
-        "initial_layer_line_width": "0.5",
-        "outer_wall_line_width": "0.42",
-        "inner_wall_line_width": "0.45",
-        "sparse_infill_line_width": "0.45",
-        "internal_solid_infill_line_width": "0.42",
-        "top_surface_line_width": "0.42",
-        "support_line_width": "0.42",
-        "wall_loops": "2",
-        "top_shell_layers": "4",
-        "bottom_shell_layers": "3",
-        "sparse_infill_density": "15%",
-        "sparse_infill_pattern": "grid",
-        "outer_wall_speed": "200",
-        "inner_wall_speed": "300",
-        "sparse_infill_speed": "270",
-        "internal_solid_infill_speed": "250",
-        "top_surface_speed": "200",
-        "travel_speed": "500",
-        "initial_layer_speed": "50",
-        "initial_layer_infill_speed": "105",
-        "default_acceleration": "12000",
-        "outer_wall_acceleration": "5000",
-        "inner_wall_acceleration": "5000",
-        "travel_acceleration": "12000",
-        "ironing_type": "no ironing",
+    process_data = {
+        "from": "User",
+        "type": "process",
+        "name": "lootslicer_k1c_process",
+        "inherits": "0.20mm Standard @Creality K1C 0.4 nozzle",
+        "instantiation": "true",
         "enable_prime_tower": "0",
+        "ironing_type": "no ironing",
     }
-    final_process = {**base_settings, **k1c_process_defaults, **process_data}
-    if final_process.get("layer_height") == "0.08" and len(process_data) <= 10:
-        final_process["layer_height"] = "0.2"
-
-    # 3. Filamento único PLA 1.75mm K1C
-    k1c_filament_defaults = {
-        "filament_type": ["PLA"],
-        "filament_diameter": ["1.75"],
-        "filament_density": ["1.24"],
-        "filament_flow_ratio": ["0.98"],
-        "filament_cost": ["125"],
-        "nozzle_temperature": ["220"],
-        "nozzle_temperature_initial_layer": ["220"],
-        "hot_plate_temp": ["55"],
-        "hot_plate_temp_initial_layer": ["55"],
-        "filament_max_volumetric_speed": ["23"],
-    }
-    final_filament = {**k1c_filament_defaults, **filament_data}
-
-    final_machine = _sanitize_dict(final_machine)
-    final_process = _sanitize_dict(final_process)
-    final_filament = _sanitize_dict(final_filament)
-
-    for cfg, cfg_type, cfg_name in (
-        (final_machine, "machine", "lootslicer_k1c_machine"),
-        (final_process, "process", "lootslicer_k1c_process"),
-        (final_filament, "filament", "lootslicer_k1c_filament"),
-    ):
-        cfg["from"] = "User"
-        cfg["type"] = cfg_type
-        cfg["name"] = cfg_name
-        cfg["instantiation"] = "true"
-        cfg.pop("inherits", None)
-
     if no_support:
-        final_process["enable_support"] = "0"
+        process_data["enable_support"] = "0"
     else:
-        final_process["enable_support"] = "1"
-        final_process["support_type"] = "normal(auto)"
+        process_data["enable_support"] = "1"
+        process_data["support_type"] = "normal(auto)"
+
+    filament_data = {
+        "from": "User",
+        "type": "filament",
+        "name": "lootslicer_k1c_filament",
+        "inherits": "Creality Generic PLA @K1-all",
+        "instantiation": "true",
+    }
 
     machine_out = temp_dir / "k1c_machine.json"
     process_out = temp_dir / "k1c_process.json"
     filament_out = temp_dir / "k1c_filament.json"
 
-    machine_out.write_text(json.dumps(final_machine, indent=2), encoding="utf-8")
-    process_out.write_text(json.dumps(final_process, indent=2), encoding="utf-8")
-    filament_out.write_text(json.dumps(final_filament, indent=2), encoding="utf-8")
+    machine_out.write_text(json.dumps(machine_data, indent=2), encoding="utf-8")
+    process_out.write_text(json.dumps(process_data, indent=2), encoding="utf-8")
+    filament_out.write_text(json.dumps(filament_data, indent=2), encoding="utf-8")
 
     return machine_out, process_out, filament_out
 
@@ -297,8 +218,8 @@ def slice_3mf(
     temp_root: Optional[Path] = None,
 ) -> List[Path]:
     """
-    Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único forçando
-    os presets da K1C dentro de ./tmp/ no próprio repositório e retorna os .gcode gerados.
+    Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único usando
+    a árvore oficial de perfis da Creality K1C dentro de ./tmp/ e retorna os .gcode gerados.
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
@@ -315,8 +236,9 @@ def slice_3mf(
     work_dir = temp_root / f"run_{uuid.uuid4().hex[:8]}"
     output_dir = work_dir / "gcode_out"
     datadir = work_dir / "orca_data"
-    (datadir / "system").mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    _populate_system_opc(presets_dir=presets_dir, target_system_dir=datadir / "system")
 
     if resources_dir and (resources_dir / "profiles").is_dir():
         try:
@@ -324,14 +246,12 @@ def slice_3mf(
         except OSError:
             pass
 
-    target_model, base_settings = _normalize_3mf_single_filament(
+    target_model = _normalize_3mf_single_filament(
         input_file=input_3mf.resolve(),
         temp_dir=work_dir,
     )
 
     machine_json, process_json, filament_json = _prepare_k1c_presets(
-        base_settings=base_settings,
-        presets_dir=presets_dir,
         temp_dir=work_dir,
         no_support=no_support,
     )
