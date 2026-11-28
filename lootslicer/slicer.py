@@ -63,11 +63,12 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
-def _populate_system_opc(presets_dir: Path, target_system_dir: Path) -> None:
+def _setup_datadir(presets_dir: Path, datadir: Path) -> None:
     """
-    Popula datadir/system com os pacotes oficiais .opc (Creality.opc, Custom.opc, OrcaFilamentLibrary.opc)
-    a partir de presets/system/ no repositório ou da instalação local do OrcaSlicer (Linux/Windows).
+    Prepara o --datadir isolado com os pacotes oficiais .opc (Creality.opc, Custom.opc, OrcaFilamentLibrary.opc)
+    e um OrcaSlicer.conf registrando a Creality K1C para que o motor C++ carregue o Creality.opc.
     """
+    target_system_dir = datadir / "system"
     target_system_dir.mkdir(parents=True, exist_ok=True)
 
     candidate_dirs = [presets_dir / "system", presets_dir]
@@ -96,6 +97,21 @@ def _populate_system_opc(presets_dir: Path, target_system_dir: Path) -> None:
             f"'{presets_dir / 'system'}' nem na pasta de configuração do OrcaSlicer."
         )
 
+    orca_conf = {
+        "header": "OrcaSlicer 2.5.1",
+        "models": [
+            {
+                "model": "Creality K1C",
+                "nozzle_diameter": "0.4;0.6;0.8",
+                "vendor": "Creality",
+            }
+        ],
+        "presets": {
+            "machine": "Creality K1C 0.4 nozzle",
+        },
+    }
+    (datadir / "OrcaSlicer.conf").write_text(json.dumps(orca_conf, indent=2), encoding="utf-8")
+
 
 def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Path:
     """
@@ -105,31 +121,6 @@ def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Path:
         return input_file
 
     normalized_3mf = temp_dir / "normalized_single.3mf"
-
-    single_item_list_keys = {
-        "filament_colour",
-        "filament_type",
-        "filament_diameter",
-        "filament_density",
-        "filament_flow_ratio",
-        "filament_cost",
-        "filament_ids",
-        "filament_settings_id",
-        "filament_vendor",
-        "filament_soluble",
-        "filament_is_support",
-        "filament_max_volumetric_speed",
-        "nozzle_temperature",
-        "nozzle_temperature_initial_layer",
-        "hot_plate_temp",
-        "hot_plate_temp_initial_layer",
-        "cool_plate_temp",
-        "cool_plate_temp_initial_layer",
-        "eng_plate_temp",
-        "eng_plate_temp_initial_layer",
-        "textured_plate_temp",
-        "textured_plate_temp_initial_layer",
-    }
 
     with zipfile.ZipFile(input_file, "r") as zin, zipfile.ZipFile(
         normalized_3mf, "w", compression=zipfile.ZIP_DEFLATED
@@ -146,10 +137,14 @@ def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Path:
             elif item.filename == "Metadata/project_settings.config":
                 loaded = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 if isinstance(loaded, dict):
-                    for key in single_item_list_keys:
-                        val = loaded.get(key)
-                        if isinstance(val, list) and len(val) > 1:
-                            loaded[key] = [val[0]]
+                    num_filaments = len(loaded.get("filament_type", []))
+                    if num_filaments > 1:
+                        for key, val in list(loaded.items()):
+                            if isinstance(val, list) and len(val) == num_filaments:
+                                loaded[key] = [val[0]]
+                    if isinstance(loaded.get("inherits_group"), list) and len(loaded["inherits_group"]) > 3:
+                        loaded["inherits_group"] = loaded["inherits_group"][:3]
+
                     loaded["enable_prime_tower"] = "0"
                     loaded["single_extruder_multi_material"] = "0"
                     loaded["flush_volumes_matrix"] = ["0"]
@@ -238,7 +233,7 @@ def slice_3mf(
     datadir = work_dir / "orca_data"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    _populate_system_opc(presets_dir=presets_dir, target_system_dir=datadir / "system")
+    _setup_datadir(presets_dir=presets_dir, datadir=datadir)
 
     if resources_dir and (resources_dir / "profiles").is_dir():
         try:
