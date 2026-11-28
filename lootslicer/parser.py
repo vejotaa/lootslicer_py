@@ -4,18 +4,18 @@ from typing import Tuple
 
 
 _TIME_RE = re.compile(
-    r";\s*estimated printing time\s*(?:\([^)]+\))?\s*=\s*(.+)",
+    r";.*?(?:total\s+estimated\s+time|estimated\s+printing\s+time(?:\s*\([^)]+\))?)\s*[:=]\s*([^;\r\n]+)",
     re.IGNORECASE,
 )
 _FILAMENT_G_RE = re.compile(
-    r";\s*(?:total\s+)?filament\s+used\s*\[g\]\s*=\s*([0-9]+(?:\.[0-9]+)?)",
+    r";\s*(?:total\s+)?filament\s+used\s*\[g\]\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)",
     re.IGNORECASE,
 )
 _PLATE_NUM_RE = re.compile(r"plate[_-]?(\d+)", re.IGNORECASE)
 
 
 def _parse_duration_to_hours(raw_time: str) -> float:
-    """Converte strings como '1d 2h 30m 15s' ou '45m 10s' para horas decimais."""
+    """Converte strings como '1d 2h 30m 15s' ou '23m 45s' para horas decimais."""
     days = hours = minutes = seconds = 0.0
 
     d_match = re.search(r"(\d+(?:\.\d+)?)\s*d", raw_time)
@@ -51,12 +51,12 @@ def parse_gcode_metrics(gcode_path: Path) -> Tuple[float, float]:
                 continue
 
             if printing_time_hours is None:
-                t_match = _TIME_RE.match(line.strip())
+                t_match = _TIME_RE.search(line.strip())
                 if t_match:
                     printing_time_hours = _parse_duration_to_hours(t_match.group(1))
 
             if material_grams is None:
-                g_match = _FILAMENT_G_RE.match(line.strip())
+                g_match = _FILAMENT_G_RE.search(line.strip())
                 if g_match:
                     material_grams = float(g_match.group(1))
 
