@@ -16,19 +16,18 @@ def run_pipeline(
     lucro: float = 2.0,
     no_support: bool = False,
     orca_path: Optional[str] = None,
-    preset_path: Optional[Path] = None,
+    presets_dir: Optional[Path] = None,
 ) -> List[OrcamentoMesa]:
     """Função principal importável diretamente pela GUI do sistema maior."""
     gcode_files = slice_3mf(
         input_3mf=arquivo_3mf,
         no_support=no_support,
         orca_path=orca_path,
-        preset_override=preset_path,
+        presets_dir=presets_dir,
     )
 
     work_dir = gcode_files[0].parent.parent
     try:
-        # Ordena numericamente pelo número da mesa (Mesa 1, Mesa 2, ..., Mesa 10)
         indexed = [
             (extract_plate_number(path, idx + 1), path)
             for idx, path in enumerate(gcode_files)
@@ -54,11 +53,13 @@ def run_pipeline(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    default_presets_dir = Path(__file__).resolve().parent.parent / "presets"
+
     parser = argparse.ArgumentParser(
         prog="lootslicer",
         description="Fatiamento automatizado via OrcaSlicer (K1C) e cálculo de precificação Shopee.",
     )
-    parser.add_argument("arquivo", type=Path, help="Caminho para o arquivo .3mf")
+    parser.add_argument("arquivo", type=Path, help="Caminho para o arquivo .3mf ou .stl")
     parser.add_argument(
         "-p", "--pintura",
         type=float,
@@ -77,10 +78,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Desativa o suporte automático normal(auto) para modelos já com suporte",
     )
     parser.add_argument(
-        "--preset",
+        "--presets-dir",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "presets" / "k1c_override.json",
-        help="Caminho opcional para JSON de override de preset",
+        default=default_presets_dir,
+        help="Diretório contendo os presets da K1C (padrão: ./presets)",
     )
     parser.add_argument(
         "--orca-path",
@@ -104,7 +105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             lucro=args.lucro,
             no_support=args.no_support,
             orca_path=args.orca_path,
-            preset_path=args.preset if args.preset.is_file() else None,
+            presets_dir=args.presets_dir,
         )
     except Exception as exc:
         print(f"Erro: {exc}", file=sys.stderr)
@@ -114,13 +115,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps([r.__dict__ for r in resultados], indent=2, ensure_ascii=False))
         return 0
 
+    blocos = []
     for r in resultados:
-        print(
-            f"Mesa {r.mesa} | Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g | "
+        blocos.append(
+            f"Mesa {r.mesa} | Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g\n"
             f"Custo: R$ {r.custo:.2f} | Base: R$ {r.valor_base} | "
             f"Venda: R$ {r.valor_venda} | Taxa Shopee: R$ {r.taxa_shopee} | Margem: {r.margem:.2f}"
         )
 
+    print("\n\n".join(blocos))
     return 0
 
 
