@@ -88,6 +88,7 @@ def run_pipeline(
                 )
             resultados.append(item)
 
+        resultados.sort(key=lambda r: (r.material_gramas, r.mesa))
         return resultados
     finally:
         if not keep_temp:
