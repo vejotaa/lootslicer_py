@@ -150,6 +150,7 @@ def _convert_mesh_to_3mf(orca_bin: str, mesh_path: Path, work_dir: Path) -> Path
     converted_3mf = work_dir / "converted_input.3mf"
     cmd = [
         orca_bin,
+        "--allow-newer-file",
         "--arrange",
         "1",
         "--export-3mf",
@@ -268,6 +269,7 @@ def slice_3mf(
 
     cmd = [
         orca_bin,
+        "--allow-newer-file",
         "--slice",
         "0",
         "--outputdir",
@@ -287,7 +289,7 @@ def slice_3mf(
 
     gcode_files = sorted(output_dir.glob("*.gcode"))
     if result.returncode != 0 or not gcode_files:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        # shutil.rmtree(work_dir, ignore_errors=True)
         raise RuntimeError(
             f"Falha ao fatiar '{input_3mf.name}' (exit={result.returncode}).\n"
             f"STDERR: {result.stderr.strip()}\nSTDOUT: {result.stdout.strip()}"
