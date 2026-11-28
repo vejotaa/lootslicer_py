@@ -41,27 +41,6 @@ def find_orca_slicer(custom_path: Optional[str] = None) -> str:
     )
 
 
-def find_orca_datadir() -> Optional[Path]:
-    """Localiza o diretório de dados do OrcaSlicer (onde fica a pasta 'system') no Linux ou Windows."""
-    env_dir = os.environ.get("ORCA_SLICER_DATADIR")
-    if env_dir and Path(env_dir).is_dir():
-        return Path(env_dir)
-
-    system = platform.system()
-    if system == "Windows":
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            candidate = Path(appdata) / "OrcaSlicer"
-            if candidate.is_dir():
-                return candidate
-    else:
-        candidate = Path.home() / ".config" / "OrcaSlicer"
-        if candidate.is_dir():
-            return candidate
-
-    return None
-
-
 def _prepare_k1c_presets(
     presets_dir: Path,
     temp_dir: Path,
@@ -131,7 +110,6 @@ def _prepare_k1c_presets(
             "filament_settings_id": ["lootslicer_k1c_filament"],
         }
 
-    # Garante instantiation="true" e metadados válidos para o OrcaSlicer registrar no bundle
     for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
         (process_data, "process", "lootslicer_k1c_process"),
@@ -176,7 +154,6 @@ def slice_3mf(
         presets_dir = Path(__file__).resolve().parent.parent / "presets"
 
     orca_bin = find_orca_slicer(orca_path)
-    datadir = find_orca_datadir()
 
     work_dir = Path(tempfile.mkdtemp(prefix="lootslicer_"))
     output_dir = work_dir / "gcode_out"
@@ -189,8 +166,9 @@ def slice_3mf(
     )
 
     cmd = [orca_bin]
-    if datadir:
-        cmd.extend(["--datadir", str(datadir)])
+    env_datadir = os.environ.get("ORCA_SLICER_DATADIR")
+    if env_datadir and Path(env_datadir).is_dir():
+        cmd.extend(["--datadir", env_datadir])
 
     cmd.extend([
         "--slice",
