@@ -1,4 +1,14 @@
 from dataclasses import dataclass
+from typing import List, Tuple
+
+
+# Faixas de taxa da Shopee: (limite_superior_venda, taxa_fixa_reais, comissao_percentual)
+SHOPEE_TIERS: List[Tuple[float, float, float]] = [
+    (79.99, 4.0, 0.20),
+    (99.99, 16.0, 0.14),
+    (199.99, 20.0, 0.14),
+    (float("inf"), 26.0, 0.14),
+]
 
 
 @dataclass(frozen=True)
@@ -8,14 +18,33 @@ class OrcamentoMesa:
     tempo_horas: float
     material_gramas: float
     custo: float
-    valor_base: int
-    valor_venda: int
-    taxa_shopee: int
+    valor_base: float
+    valor_venda: float
+    taxa_shopee: float
+    lucro_liquido: float
     margem: float
     bico_mm: str = "0.4"
     camada_mm: str = "0.20"
     filamento: str = "PLA"
     suporte: str = "normal(auto)"
+
+
+def _calcular_gross_up_shopee(valor_liquido_alvo: float) -> Tuple[float, float]:
+    """
+    Calcula o preço de venda (gross-up) para que o valor recebido após taxa fixa + %
+    da Shopee seja exatamente `valor_liquido_alvo`.
+    Retorna (valor_venda, taxa_shopee).
+    """
+    for limite, taxa_fixa, comissao in SHOPEE_TIERS:
+        venda = (valor_liquido_alvo + taxa_fixa) / (1.0 - comissao)
+        if venda < limite:
+            taxa_shopee = venda - valor_liquido_alvo
+            return venda, taxa_shopee
+
+    # Fallback defensivo (nunca atingido devido ao float("inf"))
+    _, taxa_fixa, comissao = SHOPEE_TIERS[-1]
+    venda = (valor_liquido_alvo + taxa_fixa) / (1.0 - comissao)
+    return venda, venda - valor_liquido_alvo
 
 
 def calcular_orcamento(
@@ -38,25 +67,12 @@ def calcular_orcamento(
 
     custo = (printing_time * printing_timecost) + nozzle_cost + material_cost + pintura_cost
 
-    taxa_shopee_porcentagem = 1.0
-    taxa_shopee_fixa = 0.0
+    # Valor líquido alvo que precisa cair na conta (custo * multiplicador * margem de falha)
+    valor_base = custo * lucro * fail_rate
+    valor_venda, taxa_shopee = _calcular_gross_up_shopee(valor_base)
 
-    valor_base = int(custo * lucro)
-    valor_venda_inicial = valor_base * taxa_shopee_porcentagem + taxa_shopee_fixa
-
-    if valor_venda_inicial < 79.99:
-        taxa_shopee_fixa = 4.0
-        taxa_shopee_porcentagem = 1.2
-    elif 79.99 < valor_venda_inicial < 99.99:
-        taxa_shopee_fixa = 16.0
-        taxa_shopee_porcentagem = 1.14
-    elif 99.99 < valor_venda_inicial < 199.99:
-        taxa_shopee_fixa = 20.0
-        taxa_shopee_porcentagem = 1.14
-
-    valor_venda = int((valor_venda_inicial * taxa_shopee_porcentagem + taxa_shopee_fixa) * fail_rate)
-    margem = 1.0 - (valor_base / valor_venda) if valor_venda > 0 else 0.0
-    taxa_shopee = valor_venda - valor_base
+    lucro_liquido = valor_base - custo
+    margem = (lucro_liquido / valor_venda) * 100.0 if valor_venda > 0 else 0.0
 
     return OrcamentoMesa(
         mesa=mesa,
@@ -64,9 +80,10 @@ def calcular_orcamento(
         tempo_horas=round(printing_time, 4),
         material_gramas=round(material_usage, 2),
         custo=round(custo, 2),
-        valor_base=valor_base,
-        valor_venda=valor_venda,
-        taxa_shopee=taxa_shopee,
+        valor_base=round(valor_base, 2),
+        valor_venda=round(valor_venda, 2),
+        taxa_shopee=round(taxa_shopee, 2),
+        lucro_liquido=round(lucro_liquido, 2),
         margem=round(margem, 2),
         bico_mm=bico_mm,
         camada_mm=camada_mm,

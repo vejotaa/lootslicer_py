@@ -16,6 +16,8 @@ def run_pipeline(
     lucro: float = 2.0,
     filament: str = "pla",
     support: str = "normal",
+    hour_cost: float = 0.8,
+    material_price: float = 125.0,
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     keep_temp: bool = False,
@@ -51,6 +53,8 @@ def run_pipeline(
                 material_usage=material_g,
                 pintura_cost=pintura,
                 lucro=lucro,
+                material_price=material_price,
+                printing_timecost=hour_cost,
                 bico_mm="0.4",
                 camada_mm="0.20",
                 filamento=norm_filament.upper(),
@@ -103,6 +107,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Tipo de suporte: none (sem suporte), normal (auto) ou tree (auto) (padrão: normal)",
     )
     parser.add_argument(
+        "--hour-cost",
+        type=float,
+        default=0.8,
+        help="Custo hora-máquina em R$/h (padrão: 0.80)",
+    )
+    parser.add_argument(
+        "--material-price",
+        type=float,
+        default=125.0,
+        help="Preço do rolo de filamento em R$/kg (padrão: 125.00)",
+    )
+    parser.add_argument(
         "--presets-dir",
         type=Path,
         default=default_presets_dir,
@@ -135,6 +151,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             lucro=args.lucro,
             filament=args.filament,
             support=args.support,
+            hour_cost=args.hour_cost,
+            material_price=args.material_price,
             orca_path=args.orca_path,
             presets_dir=args.presets_dir,
             keep_temp=args.keep_temp,
@@ -157,8 +175,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     for r in resultados:
         blocos.append(
             f"Mesa {r.mesa} | Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g\n"
-            f"Custo: R$ {r.custo:.2f} | Base: R$ {r.valor_base} | "
-            f"Venda: R$ {r.valor_venda} | Taxa Shopee: R$ {r.taxa_shopee} | Margem: {r.margem:.2f}"
+            f"Custo: R$ {r.custo:.2f} | Líquido: R$ {r.valor_base:.2f} | "
+            f"Venda: R$ {r.valor_venda:.2f} | Taxa Shopee: R$ {r.taxa_shopee:.2f} | "
+            f"Lucro: R$ {r.lucro_liquido:.2f} | Margem: {r.margem:.1f}%"
         )
 
     print(header + "\n" + "\n\n".join(blocos))
