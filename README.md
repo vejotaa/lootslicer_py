@@ -51,26 +51,28 @@ lootslicer_py/
 ## Uso via CLI
 
 ```text
-python lootslicer.py <arquivo.3mf|arquivo.stl> [opções]
+python lootslicer.py <arquivo.3mf|arquivo.stl|arquivo.obj> [opções]
 ```
 
 ### Flags disponíveis
 
 | Flag | Curta | Valores / Tipo | Padrão | Descrição |
 | :--- | :--- | :--- | :--- | :--- |
-| `arquivo` | — | `Path` | *(obrigatório)* | Caminho para o arquivo `.3mf` ou `.stl` |
+| `arquivo` | — | `Path` | *(obrigatório)* | Caminho para o arquivo `.3mf`, `.stl` ou `.obj` |
+| `--help` | `-h` | flag | `False` | Mostra as opções e seus valores padrão |
 | `--calc` | `-c` | flag | `False` | Calcula e exibe custo, venda com *gross-up* Shopee, taxa e margem líquida |
 | `--filament` | `-f` | `pla`, `petg`, `pet`, `abs` | `pla` | Filamento usado no fatiamento (`pet` é alias para `petg`) |
 | `--support` | `-s` | `none`, `normal`, `tree` | `normal` | Modo de suporte: sem suporte, `normal(auto)` ou `tree(auto)` |
 | `--pintura` | `-p` | `float` | `0.0` | Custo adicional de pintura em reais (R$) — usado com `--calc` |
 | `--lucro` | `-l` | `float` | `2.0` | Multiplicador de lucro sobre o custo base — usado com `--calc` |
-| `--hour-cost` | — | `float` | `0.8` | Custo hora-máquina em R$/h — usado com `--calc` |
-| `--material-price` | — | `float` | `125.0` | Preço do rolo de filamento em R$/kg — usado com `--calc` |
-| `--presets-dir` | — | `Path` | `./presets` | Diretório contendo os arquivos `k1c_020_*_flat.json` |
-| `--orca-path` | — | `str` | `None` | Caminho manual para o executável do OrcaSlicer |
-| `--arrange` | — | `0`, `1` | `0` | `0` preserva a disposição das mesas no fatiamento e `1` força o arranjo |
-| `--keep-temp` | — | flag | `False` | Mantém os arquivos temporários (`.3mf` normalizado e `.gcode`) em `./tmp` |
-| `--json` | — | flag | `False` | Imprime a saída em JSON estruturado ordenado por peso |
+| `--hour-cost` | `-H` | `float` | `0.8` | Custo hora-máquina em R$/h — usado com `--calc` |
+| `--material-price` | `-m` | `float` | `125.0` | Preço do rolo de filamento em R$/kg — usado com `--calc` |
+| `--presets-dir` | `-d` | `Path` | Pasta `presets` junto ao programa | Diretório contendo os arquivos `k1c_020_*_flat.json` |
+| `--orca-path` | `-o` | `str` | Detecção automática | Caminho manual para o executável do OrcaSlicer |
+| `--arrange` | `-a` | `0`, `1` | `0` | `0` preserva a disposição das mesas no fatiamento e `1` força o arranjo |
+| `--autosize` | `-u` | 1 a 36 alturas em cm | Desativado | Cria uma cópia proporcional por altura, com uma cópia por mesa |
+| `--keep-temp` | `-k` | flag | `False` | Mantém os arquivos temporários (`.3mf` normalizado e `.gcode`) em `./tmp` |
+| `--json` | `-j` | flag | `False` | Imprime a saída em JSON estruturado ordenado por peso |
 
 ### Exemplos
 
@@ -81,6 +83,9 @@ python lootslicer.py modelo.3mf
 # Permitir que o OrcaSlicer reorganize os objetos nas mesas
 python lootslicer.py modelo.3mf --arrange 1
 
+# Redimensionar um único modelo para quatro alturas em centímetros
+python lootslicer.py modelo.stl --autosize 10 15 20 25
+
 # Fatiar e calcular precificação Shopee em PETG com suporte em árvore
 python lootslicer.py modelo.3mf -f pet -s tree -c
 
@@ -90,6 +95,10 @@ python lootslicer.py miniatura.stl -f abs -s none -c -p 15.0 --hour-cost 3.5 --j
 # Windows 11 especificando o caminho do OrcaSlicer
 python lootslicer.py C:\modelos\peca.3mf --orca-path "C:\Program Files\OrcaSlicer\orca-slicer.exe"
 ```
+
+Com `--autosize`, informe o arquivo antes da opção. O arquivo deve conter um único modelo com uma única instância. Cada mesa recebe uma altura, na ordem informada. O redimensionamento usa a geometria e a orientação do modelo original e aplica o preset selecionado ao novo projeto.
+
+O Lootslicer verifica o encaixe das cópias antes de fatiar. Se uma altura exceder o espaço de impressão, o erro identifica a mesa e a altura solicitada. Use `--keep-temp` para conservar o projeto gerado e `--json` para incluir `altura_cm` nos resultados. O redimensionamento requer o arranjo padrão `--arrange 0` para manter uma altura por mesa.
 
 ### Exemplos de saída
 

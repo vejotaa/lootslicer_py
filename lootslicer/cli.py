@@ -4,8 +4,9 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Union
 
+from .autosize import MAX_AUTOSIZE_PLATES
 from .calculator import OrcamentoMesa, calcular_orcamento
 from .parser import extract_plate_number, parse_gcode_metrics
 from .slicer import get_support_label, normalize_filament, normalize_support, slice_3mf
@@ -36,6 +37,7 @@ def run_pipeline(
     presets_dir: Optional[Path] = None,
     keep_temp: bool = False,
     arrange: int = 0,
+    autosize: Optional[Sequence[float]] = None,
 ) -> List[Union[ResultadoMesa, OrcamentoMesa]]:
     """Função principal importável diretamente pela GUI do sistema maior."""
     norm_filament = normalize_filament(filament)
@@ -49,6 +51,7 @@ def run_pipeline(
         orca_path=orca_path,
         presets_dir=presets_dir,
         arrange=arrange,
+        autosize=autosize,
     )
 
     work_dir = gcode_files[0].parent.parent
@@ -101,7 +104,9 @@ def run_pipeline(
                 pass
 
 
-def _format_plate_block(r: Union[ResultadoMesa, OrcamentoMesa]) -> str:
+def _format_plate_block(
+    r: Union[ResultadoMesa, OrcamentoMesa], altura_cm: Optional[float] = None,
+) -> str:
     """Formata uma mesa em duas colunas (Mesa/número à esquerda, dados à direita)."""
     num_str = f"{r.mesa:02d}".center(4)
     if isinstance(r, OrcamentoMesa):
@@ -114,6 +119,8 @@ def _format_plate_block(r: Union[ResultadoMesa, OrcamentoMesa]) -> str:
     else:
         line_top = f"Mesa │ Tempo: {r.tempo_horas:.2f}h"
         line_bot = f"{num_str} │ Material: {r.material_gramas:.2f}g"
+    if altura_cm is not None:
+        line_top += f" | Altura: {altura_cm:g} cm"
     return f"{line_top}\n{line_bot}"
 
 
@@ -151,22 +158,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="lootslicer",
         description="Fatiamento automatizado via OrcaSlicer (K1C) com cálculo opcional de precificação Shopee.",
+        add_help=False,
     )
-    parser.add_argument("arquivo", type=Path, help="Caminho para o arquivo .3mf ou .stl")
+    parser.add_argument(
+        "-h", "--help", action="help",
+        help="Mostra esta lista e sai (sem valor, desativado por padrão).",
+    )
+    parser.add_argument("arquivo", type=Path, help="Caminho para o arquivo .3mf, .stl ou .obj (obrigatório)")
     parser.add_argument(
         "-c", "--calc",
         action="store_true",
-        help="Calcula e exibe os valores de custo e precificação Shopee (desativado por padrão)",
+        help="Calcula custos e preços Shopee (sem valor, desativado por padrão).",
     )
     parser.add_argument(
         "-p", "--pintura",
         type=float,
+        metavar="NÚMERO",
         default=0.0,
         help="Custo da pintura (usado com --calc; padrão: 0)",
     )
     parser.add_argument(
         "-l", "--lucro",
         type=float,
+        metavar="NÚMERO",
         default=2.0,
         help="Multiplicador de lucro (usado com --calc; padrão: 2)",
     )
@@ -185,46 +199,57 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Tipo de suporte: none (sem suporte), normal (auto) ou tree (auto) (padrão: normal)",
     )
     parser.add_argument(
-        "--hour-cost",
+        "-H", "--hour-cost",
         type=float,
+        metavar="NÚMERO",
         default=0.8,
         help="Custo hora-máquina em R$/h (usado com --calc; padrão: 0.80)",
     )
     parser.add_argument(
-        "--material-price",
+        "-m", "--material-price",
         type=float,
+        metavar="NÚMERO",
         default=125.0,
         help="Preço do rolo de filamento em R$/kg (usado com --calc; padrão: 125.00)",
     )
     parser.add_argument(
-        "--presets-dir",
+        "-d", "--presets-dir",
         type=Path,
+        metavar="DIRETÓRIO",
         default=default_presets_dir,
-        help="Diretório contendo os presets da K1C (padrão: ./presets)",
+        help="Diretório dos presets da K1C (padrão: pasta presets junto ao programa).",
     )
     parser.add_argument(
-        "--arrange",
+        "-a", "--arrange",
         type=int,
         choices=(0, 1),
         default=0,
         help="Arranjo no fatiamento: 0 preserva a disposição das mesas (padrão), 1 força o arranjo",
     )
     parser.add_argument(
-        "--orca-path",
+        "-u", "--autosize",
+        nargs="+",
+        type=float,
+        metavar="CM",
+        help=(f"Cria uma mesa por altura em cm (1 a {MAX_AUTOSIZE_PLATES} valores positivos). "
+              "Informe o arquivo primeiro e use arranjo 0 (padrão: desativado)."),
+    )
+    parser.add_argument(
+        "-o", "--orca-path",
         type=str,
-        default=None,
-        help="Caminho manual para o executável do OrcaSlicer (útil no Windows)",
+        metavar="CAMINHO",
+        help="Caminho para o executável do OrcaSlicer (padrão: detecção automática).",
     )
     parser.add_argument(
-        "--keep-temp",
+        "-k", "--keep-temp",
         action="store_true",
-        help="Mantém os arquivos temporários (.gcode e logs) em ./tmp após a execução",
+        help="Mantém arquivos temporários em tmp (sem valor, desativado por padrão).",
     )
     parser.add_argument(
-        "--json",
+        "-j", "--json",
         action="store_true",
         dest="as_json",
-        help="Imprime a saída em JSON estruturado ordenado por mesa (para integração)",
+        help="Imprime os resultados em JSON (sem valor, desativado por padrão).",
     )
 
     args = parser.parse_args(argv)
@@ -243,13 +268,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             presets_dir=args.presets_dir,
             keep_temp=args.keep_temp,
             arrange=args.arrange,
+            autosize=args.autosize,
         )
     except Exception as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
 
     if args.as_json:
-        print(json.dumps([r.__dict__ for r in resultados], indent=2, ensure_ascii=False))
+        rows = [vars(r).copy() for r in resultados]
+        if args.autosize is not None:
+            for row in rows:
+                row["altura_cm"] = args.autosize[row["mesa"] - 1]
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
         return 0
 
     first = resultados[0]
@@ -258,7 +288,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"Filamento: {first.filamento} | Suporte: {first.suporte}"
     )
 
-    blocos = [_format_plate_block(r) for r in resultados]
+    blocos = [
+        _format_plate_block(r, args.autosize[r.mesa - 1] if args.autosize is not None else None)
+        for r in resultados
+    ]
     resumo = _format_summary(resultados)
     print(header + "\n\n" + "\n\n".join(blocos) + "\n\n" + resumo)
     return 0

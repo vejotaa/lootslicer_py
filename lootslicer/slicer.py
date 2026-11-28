@@ -7,7 +7,10 @@ import subprocess
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .autosize import build_autosize_project
+from .parser import extract_plate_number
 
 
 _EXTRUDER_ATTR_RE = re.compile(r'\bextruder\s*=\s*"\d+"', re.IGNORECASE)
@@ -229,6 +232,7 @@ def slice_3mf(
     presets_dir: Optional[Path] = None,
     temp_root: Optional[Path] = None,
     arrange: int = 0,
+    autosize: Optional[Sequence[float]] = None,
 ) -> List[Path]:
     """
     Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único usando
@@ -236,6 +240,8 @@ def slice_3mf(
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
+    if autosize is not None and arrange != 0:
+        raise ValueError("--autosize requer --arrange 0 para manter uma altura por mesa.")
 
     norm_filament = normalize_filament(filament)
     norm_support = normalize_support(support)
@@ -246,16 +252,24 @@ def slice_3mf(
     if temp_root is None:
         temp_root = repo_root / "tmp"
 
-    orca_bin = find_orca_slicer(orca_path)
+    orca_bin = os.path.abspath(find_orca_slicer(orca_path))
     flat_preset_path = presets_dir / FILAMENT_PRESETS[norm_filament]
     k1c_settings = _build_k1c_project_settings(flat_preset_path, support=norm_support)
 
-    work_dir = temp_root / f"run_{uuid.uuid4().hex[:8]}"
+    work_dir = temp_root.resolve() / f"run_{uuid.uuid4().hex[:8]}"
     output_dir = work_dir / "gcode_out"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     resolved_input = input_3mf.resolve()
-    if not zipfile.is_zipfile(resolved_input):
+    if autosize is not None:
+        try:
+            resolved_input = build_autosize_project(
+                orca_bin, resolved_input, work_dir, k1c_settings, autosize,
+            )
+        except (ValueError, RuntimeError, OSError):
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
+    elif not zipfile.is_zipfile(resolved_input):
         resolved_input = _convert_mesh_to_3mf(
             orca_bin=orca_bin,
             mesh_path=resolved_input,
@@ -297,5 +311,10 @@ def slice_3mf(
             f"Falha ao fatiar '{input_3mf.name}' (exit={result.returncode}).\n"
             f"STDERR: {result.stderr.strip()}\nSTDOUT: {result.stdout.strip()}"
         )
+
+    if autosize is not None:
+        actual_plates = sorted(extract_plate_number(path, 0) for path in gcode_files)
+        if actual_plates != list(range(1, len(autosize) + 1)):
+            raise RuntimeError("O OrcaSlicer não gerou um G-code para cada altura solicitada.")
 
     return gcode_files
