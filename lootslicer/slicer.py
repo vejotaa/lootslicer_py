@@ -130,16 +130,21 @@ def _prepare_k1c_presets(
         )
 
     # 1. Máquina K1C
-    final_machine = {**base_settings, **machine_data}
-    if not machine_data:
-        final_machine.update({
-            "printer_model": "Creality K1C",
-            "nozzle_diameter": ["0.4"],
-            "printer_extruder_id": ["1"],
-            "printer_extruder_variant": ["Direct Drive Standard"],
-        })
+    def _sanitize_dict(d: dict) -> dict:
+        return {
+            k: v for k, v in d.items()
+            if v is not None and not (isinstance(v, list) and len(v) == 0)
+        }
 
-    # 2. Processo K1C (0.20mm Standard + larguras de linha bico 0.4mm explícitas)
+    # 1. Máquina K1C (usa diretamente as 205 chaves do .orca_printer sem contaminar com dados da Bambu Lab)
+    final_machine = dict(machine_data) if machine_data else {
+        "printer_model": "Creality K1C",
+        "nozzle_diameter": ["0.4"],
+        "printer_extruder_id": ["1"],
+        "printer_extruder_variant": ["Direct Drive Standard"],
+    }
+
+    # 2. Processo K1C (base limpa do .3mf sem vetores vazios + parâmetros 0.20mm Standard K1C)
     k1c_process_defaults = {
         "layer_height": "0.2",
         "initial_layer_print_height": "0.2",
@@ -186,7 +191,11 @@ def _prepare_k1c_presets(
         "hot_plate_temp_initial_layer": ["55"],
         "filament_max_volumetric_speed": ["23"],
     }
-    final_filament = {**base_settings, **k1c_filament_defaults, **filament_data}
+    final_filament = {**k1c_filament_defaults, **filament_data}
+
+    final_machine = _sanitize_dict(final_machine)
+    final_process = _sanitize_dict(final_process)
+    final_filament = _sanitize_dict(final_filament)
 
     for cfg, cfg_type, cfg_name in (
         (final_machine, "machine", "lootslicer_k1c_machine"),
