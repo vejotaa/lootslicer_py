@@ -7,22 +7,28 @@ from typing import List, Optional
 
 from .calculator import OrcamentoMesa, calcular_orcamento
 from .parser import extract_plate_number, parse_gcode_metrics
-from .slicer import slice_3mf
+from .slicer import get_support_label, normalize_filament, normalize_support, slice_3mf
 
 
 def run_pipeline(
     arquivo_3mf: Path,
     pintura: float = 0.0,
     lucro: float = 2.0,
-    no_support: bool = False,
+    filament: str = "pla",
+    support: str = "normal",
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     keep_temp: bool = False,
 ) -> List[OrcamentoMesa]:
     """Função principal importável diretamente pela GUI do sistema maior."""
+    norm_filament = normalize_filament(filament)
+    norm_support = normalize_support(support)
+    support_label = get_support_label(norm_support)
+
     gcode_files = slice_3mf(
         input_3mf=arquivo_3mf,
-        no_support=no_support,
+        filament=norm_filament,
+        support=norm_support,
         orca_path=orca_path,
         presets_dir=presets_dir,
     )
@@ -45,6 +51,10 @@ def run_pipeline(
                 material_usage=material_g,
                 pintura_cost=pintura,
                 lucro=lucro,
+                bico_mm="0.4",
+                camada_mm="0.20",
+                filamento=norm_filament.upper(),
+                suporte=support_label,
             )
             resultados.append(orcamento)
 
@@ -52,7 +62,6 @@ def run_pipeline(
     finally:
         if not keep_temp:
             shutil.rmtree(work_dir, ignore_errors=True)
-            # Remove a pasta raiz ./tmp se estiver vazia
             try:
                 work_dir.parent.rmdir()
             except OSError:
@@ -80,9 +89,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Multiplicador de lucro (padrão: 2)",
     )
     parser.add_argument(
-        "-ns", "--no-support",
-        action="store_true",
-        help="Desativa o suporte automático normal(auto) para modelos já com suporte",
+        "-f", "--filament",
+        type=str.lower,
+        choices=["pla", "petg", "pet", "abs"],
+        default="pla",
+        help="Filamento para fatiamento: pla, petg (alias: pet) ou abs (padrão: pla)",
+    )
+    parser.add_argument(
+        "-s", "--support",
+        type=str.lower,
+        choices=["none", "normal", "tree"],
+        default="normal",
+        help="Tipo de suporte: none (sem suporte), normal (auto) ou tree (auto) (padrão: normal)",
     )
     parser.add_argument(
         "--presets-dir",
@@ -115,7 +133,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             arquivo_3mf=args.arquivo,
             pintura=args.pintura,
             lucro=args.lucro,
-            no_support=args.no_support,
+            filament=args.filament,
+            support=args.support,
             orca_path=args.orca_path,
             presets_dir=args.presets_dir,
             keep_temp=args.keep_temp,
@@ -128,6 +147,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps([r.__dict__ for r in resultados], indent=2, ensure_ascii=False))
         return 0
 
+    first = resultados[0]
+    header = (
+        f"Config: Bico {first.bico_mm}mm | Camada {first.camada_mm}mm | "
+        f"Filamento: {first.filamento} | Suporte: {first.suporte}"
+    )
+
     blocos = []
     for r in resultados:
         blocos.append(
@@ -136,7 +161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"Venda: R$ {r.valor_venda} | Taxa Shopee: R$ {r.taxa_shopee} | Margem: {r.margem:.2f}"
         )
 
-    print("\n\n".join(blocos))
+    print(header + "\n" + "\n\n".join(blocos))
     return 0
 
 

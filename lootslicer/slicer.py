@@ -7,7 +7,7 @@ import subprocess
 import uuid
 import zipfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 _EXTRUDER_ATTR_RE = re.compile(r'\bextruder\s*=\s*"\d+"', re.IGNORECASE)
@@ -20,6 +20,46 @@ _EXTRUDER_META_REV_RE = re.compile(
     re.IGNORECASE,
 )
 _MMU_ATTR_RE = re.compile(r'\s*\b(?:mmu_segmentation|paint_color)\s*=\s*"[^"]*"', re.IGNORECASE)
+
+FILAMENT_PRESETS: Dict[str, str] = {
+    "pla": "k1c_020_pla_flat.json",
+    "petg": "k1c_020_petg_flat.json",
+    "abs": "k1c_020_abs_flat.json",
+}
+
+FILAMENT_ALIASES: Dict[str, str] = {
+    "pet": "petg",
+}
+
+SUPPORT_MODES: Dict[str, Tuple[str, Optional[str], str]] = {
+    "none": ("0", None, "sem suporte"),
+    "normal": ("1", "normal(auto)", "normal(auto)"),
+    "tree": ("1", "tree(auto)", "tree(auto)"),
+}
+
+
+def normalize_filament(filament: str) -> str:
+    """Normaliza o nome do filamento (aceita alias 'pet' -> 'petg')."""
+    key = filament.strip().lower()
+    key = FILAMENT_ALIASES.get(key, key)
+    if key not in FILAMENT_PRESETS:
+        valid = ", ".join(sorted(FILAMENT_PRESETS.keys()))
+        raise ValueError(f"Filamento inválido: '{filament}'. Opções válidas: {valid} (alias: pet).")
+    return key
+
+
+def normalize_support(support: str) -> str:
+    """Normaliza o modo de suporte ('none', 'normal' ou 'tree')."""
+    key = support.strip().lower()
+    if key not in SUPPORT_MODES:
+        valid = ", ".join(SUPPORT_MODES.keys())
+        raise ValueError(f"Modo de suporte inválido: '{support}'. Opções válidas: {valid}.")
+    return key
+
+
+def get_support_label(support: str) -> str:
+    """Retorna o rótulo legível do modo de suporte para exibição."""
+    return SUPPORT_MODES[normalize_support(support)][2]
 
 
 def find_orca_slicer(custom_path: Optional[str] = None) -> str:
@@ -71,15 +111,15 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
-def _build_k1c_project_settings(flat_preset_path: Path, no_support: bool) -> dict:
+def _build_k1c_project_settings(flat_preset_path: Path, support: str) -> dict:
     """
-    Carrega o JSON plano oficial da Creality K1C (0.20mm Standard + Generic PLA)
-    preservando a estrutura nativa do project_settings.config e aplicando apenas as flags do CLI.
+    Carrega o JSON plano oficial da Creality K1C (0.20mm Standard + filamento escolhido)
+    e aplica as configurações de filamento único e suporte.
     """
     if not flat_preset_path.is_file():
         raise FileNotFoundError(
             f"Preset plano da K1C não encontrado em: '{flat_preset_path}'.\n"
-            "Salve um projeto .3mf na GUI do OrcaSlicer com a K1C (0.20mm Standard) selecionada e execute:\n"
+            "Salve um projeto .3mf na GUI do OrcaSlicer com a K1C (0.20mm Standard) e o filamento desejado, depois rode:\n"
             f"  unzip -p /tmp/k1c_template.3mf Metadata/project_settings.config > {flat_preset_path}"
         )
 
@@ -87,7 +127,6 @@ def _build_k1c_project_settings(flat_preset_path: Path, no_support: bool) -> dic
     if not isinstance(cfg, dict):
         raise ValueError(f"Formato inválido em '{flat_preset_path}': esperado objeto JSON.")
 
-    # Trunca listas por filamento apenas se o template tiver > 1 filamento
     num_filaments = len(cfg.get("filament_type", []))
     if num_filaments > 1:
         for key, val in list(cfg.items()):
@@ -98,11 +137,10 @@ def _build_k1c_project_settings(flat_preset_path: Path, no_support: bool) -> dic
     cfg["single_extruder_multi_material"] = "0"
     cfg["ironing_type"] = "no ironing"
 
-    if no_support:
-        cfg["enable_support"] = "0"
-    else:
-        cfg["enable_support"] = "1"
-        cfg["support_type"] = "normal(auto)"
+    enable_sup, sup_type, _ = SUPPORT_MODES[normalize_support(support)]
+    cfg["enable_support"] = enable_sup
+    if sup_type is not None:
+        cfg["support_type"] = sup_type
 
     return cfg
 
@@ -174,7 +212,6 @@ def _normalize_3mf_single_filament(
                 raw_bytes = project_settings_bytes
                 has_project_settings = True
 
-            # Passa `name` (str) em vez de `item` (ZipInfo) para evitar CRC/flags obsoletos
             zout.writestr(name, raw_bytes)
 
         if not has_project_settings:
@@ -185,17 +222,21 @@ def _normalize_3mf_single_filament(
 
 def slice_3mf(
     input_3mf: Path,
-    no_support: bool = False,
+    filament: str = "pla",
+    support: str = "normal",
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     temp_root: Optional[Path] = None,
 ) -> List[Path]:
     """
     Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único usando
-    o perfil plano da Creality K1C (presets/k1c_020_pla_flat.json) e retorna os .gcode gerados.
+    o perfil plano da Creality K1C (presets/k1c_020_<filament>_flat.json) e retorna os .gcode gerados.
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
+
+    norm_filament = normalize_filament(filament)
+    norm_support = normalize_support(support)
 
     repo_root = Path(__file__).resolve().parent.parent
     if presets_dir is None:
@@ -204,8 +245,8 @@ def slice_3mf(
         temp_root = repo_root / "tmp"
 
     orca_bin = find_orca_slicer(orca_path)
-    flat_preset_path = presets_dir / "k1c_020_pla_flat.json"
-    k1c_settings = _build_k1c_project_settings(flat_preset_path, no_support=no_support)
+    flat_preset_path = presets_dir / FILAMENT_PRESETS[norm_filament]
+    k1c_settings = _build_k1c_project_settings(flat_preset_path, support=norm_support)
 
     work_dir = temp_root / f"run_{uuid.uuid4().hex[:8]}"
     output_dir = work_dir / "gcode_out"
