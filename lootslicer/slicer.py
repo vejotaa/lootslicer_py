@@ -114,21 +114,24 @@ def _prepare_k1c_presets(
     if not machine_data:
         machine_data = {
             "inherits": "Creality K1C 0.4 nozzle",
+            "printer_model": "Creality K1C",
+            "nozzle_diameter": ["0.4"],
             "printer_extruder_id": ["1"],
             "printer_extruder_variant": ["Direct Drive Standard"],
-            "printer_settings_id": "Creality K1C 0.4 nozzle",
+            "printer_settings_id": "lootslicer_k1c_machine",
         }
     if not process_data:
         process_data = {
             "inherits": "0.20mm Standard @Creality K1C",
-            "print_settings_id": "0.20mm Standard @Creality K1C",
+            "print_settings_id": "lootslicer_k1c_process",
         }
     if not filament_data:
         filament_data = {
             "inherits": "Creality Generic PLA @K1C",
-            "filament_settings_id": ["Creality Generic PLA @K1C"],
+            "filament_settings_id": ["lootslicer_k1c_filament"],
         }
 
+    # Garante instantiation="true" e metadados válidos para o OrcaSlicer registrar no bundle
     for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
         (process_data, "process", "lootslicer_k1c_process"),
@@ -137,6 +140,7 @@ def _prepare_k1c_presets(
         cfg["from"] = "User"
         cfg["type"] = cfg_type
         cfg["name"] = cfg_name
+        cfg["instantiation"] = "true"
 
     if no_support:
         process_data["enable_support"] = "0"
