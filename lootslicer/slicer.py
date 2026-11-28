@@ -58,31 +58,56 @@ def _prepare_k1c_presets(
     if bundles:
         with zipfile.ZipFile(bundles[0], "r") as zf:
             for member in zf.namelist():
-                if not member.endswith(".json"):
+                if not member.lower().endswith(".json"):
                     continue
                 content = json.loads(zf.read(member).decode("utf-8", errors="replace"))
-                p_type = content.get("type", "").lower()
-                if p_type == "machine" or "/machine/" in member:
+                if not isinstance(content, dict):
+                    continue
+
+                parts = [p.lower() for p in Path(member).parts]
+                p_type = str(content.get("type", "")).lower()
+
+                if p_type == "machine" or "machine" in parts:
                     machine_data = content
-                elif p_type == "process" or "/process/" in member:
+                elif p_type == "process" or "process" in parts:
                     process_data = content
-                elif p_type == "filament" or "/filament/" in member:
+                elif p_type == "filament" or "filament" in parts:
                     filament_data = content
     else:
-        # Fallback: lê machine.json, process.json e filament.json diretamente da pasta presets/
         m_file = presets_dir / "machine.json"
         p_file = presets_dir / "process.json"
         f_file = presets_dir / "filament.json"
-        if m_file.is_file() and p_file.is_file() and f_file.is_file():
+        if m_file.is_file():
             machine_data = json.loads(m_file.read_text(encoding="utf-8"))
+        if p_file.is_file():
             process_data = json.loads(p_file.read_text(encoding="utf-8"))
+        if f_file.is_file():
             filament_data = json.loads(f_file.read_text(encoding="utf-8"))
 
-    if not (machine_data and process_data and filament_data):
+    if not (machine_data or process_data or filament_data):
         raise FileNotFoundError(
-            f"Presets da K1C não encontrados em '{presets_dir}'. "
+            f"Nenhum preset JSON válido encontrado em '{presets_dir}'. "
             "Exporte um pacote .orca_printer do OrcaSlicer para a pasta presets/."
         )
+
+    # Se o bundle não incluiu machine.json (porque o perfil base da K1C não foi alterado), usa o padrão K1C
+    if not machine_data:
+        machine_data = {
+            "inherits": "Creality K1C 0.4 nozzle",
+            "printer_extruder_id": ["1"],
+            "printer_extruder_variant": ["Direct Drive Standard"],
+            "printer_settings_id": "Creality K1C 0.4 nozzle",
+        }
+    if not process_data:
+        process_data = {
+            "inherits": "0.20mm Standard @Creality K1C",
+            "print_settings_id": "0.20mm Standard @Creality K1C",
+        }
+    if not filament_data:
+        filament_data = {
+            "inherits": "Creality Generic PLA @K1C",
+            "filament_settings_id": ["Creality Generic PLA @K1C"],
+        }
 
     # Normaliza metadados para o OrcaSlicer CLI aceitar em qualquer SO
     for cfg, cfg_type, cfg_name in (
