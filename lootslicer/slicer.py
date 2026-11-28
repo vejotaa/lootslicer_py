@@ -173,6 +173,8 @@ def _prepare_k1c_presets(
         "outer_wall_acceleration": "5000",
         "inner_wall_acceleration": "5000",
         "travel_acceleration": "12000",
+        "ironing_type": "no ironing",
+        "enable_prime_tower": "0",
     }
     final_process = {**base_settings, **k1c_process_defaults, **process_data}
     if final_process.get("layer_height") == "0.08" and len(process_data) <= 10:

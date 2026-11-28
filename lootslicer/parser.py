@@ -7,8 +7,12 @@ _TIME_RE = re.compile(
     r";.*?(?:total\s+estimated\s+time|estimated\s+printing\s+time(?:\s*\([^)]+\))?)\s*[:=]\s*([^;\r\n]+)",
     re.IGNORECASE,
 )
-_FILAMENT_G_RE = re.compile(
-    r";\s*(?:total\s+)?filament\s+used\s*\[g\]\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)",
+_TOTAL_FILAMENT_G_RE = re.compile(
+    r";\s*total\s+filament\s+used\s*\[g\]\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_FILAMENT_LIST_G_RE = re.compile(
+    r";\s*filament\s+used\s*\[g\]\s*[:=]\s*([0-9.,\s]+)",
     re.IGNORECASE,
 )
 _PLATE_NUM_RE = re.compile(r"plate[_-]?(\d+)", re.IGNORECASE)
@@ -43,25 +47,41 @@ def extract_plate_number(gcode_path: Path, fallback_index: int) -> int:
 def parse_gcode_metrics(gcode_path: Path) -> Tuple[float, float]:
     """Retorna (tempo_em_horas_decimais, filamento_em_gramas) de um arquivo G-code."""
     printing_time_hours = None
-    material_grams = None
+    total_filament_grams = None
+    per_extruder_grams = None
 
     with gcode_path.open("r", encoding="utf-8", errors="replace") as f:
         for line in f:
             if not line.startswith(";"):
                 continue
 
+            stripped = line.strip()
+
             if printing_time_hours is None:
-                t_match = _TIME_RE.search(line.strip())
+                t_match = _TIME_RE.search(stripped)
                 if t_match:
                     printing_time_hours = _parse_duration_to_hours(t_match.group(1))
 
-            if material_grams is None:
-                g_match = _FILAMENT_G_RE.search(line.strip())
-                if g_match:
-                    material_grams = float(g_match.group(1))
+            if total_filament_grams is None:
+                tot_match = _TOTAL_FILAMENT_G_RE.search(stripped)
+                if tot_match:
+                    total_filament_grams = float(tot_match.group(1))
 
-            if printing_time_hours is not None and material_grams is not None:
+            if per_extruder_grams is None:
+                list_match = _FILAMENT_LIST_G_RE.search(stripped)
+                if list_match:
+                    values = [
+                        float(v.strip())
+                        for v in list_match.group(1).split(",")
+                        if v.strip()
+                    ]
+                    if values:
+                        per_extruder_grams = sum(values)
+
+            if printing_time_hours is not None and total_filament_grams is not None:
                 break
+
+    material_grams = total_filament_grams if total_filament_grams is not None else per_extruder_grams
 
     if printing_time_hours is None or material_grams is None:
         raise ValueError(
