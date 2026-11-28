@@ -7,10 +7,18 @@ import subprocess
 import uuid
 import zipfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 
 _EXTRUDER_ATTR_RE = re.compile(r'\bextruder\s*=\s*"\d+"', re.IGNORECASE)
+_EXTRUDER_META_RE = re.compile(
+    r'(<metadata\b[^>]*\bkey\s*=\s*"extruder"[^>]*\bvalue\s*=\s*")\d+(")',
+    re.IGNORECASE,
+)
+_EXTRUDER_META_REV_RE = re.compile(
+    r'(<metadata\b[^>]*\bvalue\s*=\s*")\d+("[^>]*\bkey\s*=\s*"extruder")',
+    re.IGNORECASE,
+)
 _MMU_ATTR_RE = re.compile(r'\s*\b(?:mmu_segmentation|paint_color)\s*=\s*"[^"]*"', re.IGNORECASE)
 
 
@@ -63,146 +71,116 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
-def _setup_datadir(presets_dir: Path, datadir: Path) -> None:
+def _build_k1c_project_settings(flat_preset_path: Path, no_support: bool) -> dict:
     """
-    Prepara o --datadir isolado com os pacotes oficiais .opc (Creality.opc, Custom.opc, OrcaFilamentLibrary.opc)
-    e um OrcaSlicer.conf registrando a Creality K1C para que o motor C++ carregue o Creality.opc.
+    Carrega o JSON plano oficial da Creality K1C (0.20mm Standard + Generic PLA)
+    preservando a estrutura nativa do project_settings.config e aplicando apenas as flags do CLI.
     """
-    target_system_dir = datadir / "system"
-    target_system_dir.mkdir(parents=True, exist_ok=True)
-
-    candidate_dirs = [presets_dir / "system", presets_dir]
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            candidate_dirs.append(Path(appdata) / "OrcaSlicer" / "system")
-    else:
-        candidate_dirs.append(Path.home() / ".config" / "OrcaSlicer" / "system")
-
-    copied_any = False
-    for src_dir in candidate_dirs:
-        if not src_dir.is_dir():
-            continue
-        for opc_file in src_dir.glob("*.opc"):
-            dest = target_system_dir / opc_file.name
-            if not dest.exists():
-                shutil.copy2(opc_file, dest)
-                copied_any = True
-        if copied_any:
-            break
-
-    if not copied_any:
+    if not flat_preset_path.is_file():
         raise FileNotFoundError(
-            "Nenhum arquivo .opc oficial (Creality.opc / OrcaFilamentLibrary.opc) encontrado em "
-            f"'{presets_dir / 'system'}' nem na pasta de configuração do OrcaSlicer."
+            f"Preset plano da K1C não encontrado em: '{flat_preset_path}'.\n"
+            "Salve um projeto .3mf na GUI do OrcaSlicer com a K1C (0.20mm Standard) selecionada e execute:\n"
+            f"  unzip -p /tmp/k1c_template.3mf Metadata/project_settings.config > {flat_preset_path}"
         )
 
-    orca_conf = {
-        "header": "OrcaSlicer 2.5.1",
-        "models": [
-            {
-                "model": "Creality K1C",
-                "nozzle_diameter": "0.4;0.6;0.8",
-                "vendor": "Creality",
-            }
-        ],
-        "presets": {
-            "machine": "Creality K1C 0.4 nozzle",
-        },
-    }
-    (datadir / "OrcaSlicer.conf").write_text(json.dumps(orca_conf, indent=2), encoding="utf-8")
+    cfg = json.loads(flat_preset_path.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        raise ValueError(f"Formato inválido em '{flat_preset_path}': esperado objeto JSON.")
+
+    # Trunca listas por filamento apenas se o template tiver > 1 filamento
+    num_filaments = len(cfg.get("filament_type", []))
+    if num_filaments > 1:
+        for key, val in list(cfg.items()):
+            if isinstance(val, list) and len(val) == num_filaments:
+                cfg[key] = [val[0]]
+
+    cfg["enable_prime_tower"] = "0"
+    cfg["single_extruder_multi_material"] = "0"
+    cfg["ironing_type"] = "no ironing"
+
+    if no_support:
+        cfg["enable_support"] = "0"
+    else:
+        cfg["enable_support"] = "1"
+        cfg["support_type"] = "normal(auto)"
+
+    return cfg
 
 
-def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Path:
+def _convert_mesh_to_3mf(orca_bin: str, mesh_path: Path, work_dir: Path) -> Path:
+    """Converte arquivos .stl/.obj em um .3mf temporário para permitir injeção do perfil K1C."""
+    converted_3mf = work_dir / "converted_input.3mf"
+    cmd = [
+        orca_bin,
+        "--arrange",
+        "1",
+        "--export-3mf",
+        str(converted_3mf),
+        str(mesh_path),
+    ]
+    result = subprocess.run(
+        cmd,
+        cwd=str(work_dir),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0 or not converted_3mf.is_file():
+        raise RuntimeError(
+            f"Falha ao converter '{mesh_path.name}' para .3mf (exit={result.returncode}).\n"
+            f"STDERR: {result.stderr.strip()}\nSTDOUT: {result.stdout.strip()}"
+        )
+    return converted_3mf
+
+
+def _normalize_3mf_single_filament(
+    input_file: Path,
+    temp_dir: Path,
+    k1c_settings: dict,
+) -> Path:
     """
-    Converte projetos .3mf multi-cor (AMS/MMU) para 1 único filamento/extrusora dentro de temp_dir.
+    Converte projetos .3mf multi-cor (AMS/MMU) para 1 único filamento/extrusora
+    e injeta o perfil plano oficial da Creality K1C em Metadata/project_settings.config.
     """
-    if not zipfile.is_zipfile(input_file):
-        return input_file
-
     normalized_3mf = temp_dir / "normalized_single.3mf"
+    project_settings_bytes = json.dumps(k1c_settings, indent=2).encode("utf-8")
+    has_project_settings = False
 
     with zipfile.ZipFile(input_file, "r") as zin, zipfile.ZipFile(
         normalized_3mf, "w", compression=zipfile.ZIP_DEFLATED
     ) as zout:
         for item in zin.infolist():
-            raw_bytes = zin.read(item.filename)
+            name = item.filename
+            raw_bytes = zin.read(name)
 
-            if item.filename == "Metadata/model_settings.config":
+            if name == "Metadata/model_settings.config":
                 xml_text = raw_bytes.decode("utf-8", errors="replace")
+                xml_text = _EXTRUDER_META_RE.sub(r"\g<1>1\g<2>", xml_text)
+                xml_text = _EXTRUDER_META_REV_RE.sub(r"\g<1>1\g<2>", xml_text)
                 xml_text = _EXTRUDER_ATTR_RE.sub('extruder="1"', xml_text)
                 xml_text = _MMU_ATTR_RE.sub("", xml_text)
                 raw_bytes = xml_text.encode("utf-8")
 
-            elif item.filename == "Metadata/project_settings.config":
-                loaded = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-                if isinstance(loaded, dict):
-                    num_filaments = len(loaded.get("filament_type", []))
-                    if num_filaments > 1:
-                        for key, val in list(loaded.items()):
-                            if isinstance(val, list) and len(val) == num_filaments:
-                                loaded[key] = [val[0]]
-                    if isinstance(loaded.get("inherits_group"), list) and len(loaded["inherits_group"]) > 3:
-                        loaded["inherits_group"] = loaded["inherits_group"][:3]
+            elif name.endswith(".model") and (
+                b"paint_color" in raw_bytes or b"mmu_segmentation" in raw_bytes
+            ):
+                xml_text = raw_bytes.decode("utf-8", errors="replace")
+                xml_text = _MMU_ATTR_RE.sub("", xml_text)
+                raw_bytes = xml_text.encode("utf-8")
 
-                    loaded["enable_prime_tower"] = "0"
-                    loaded["single_extruder_multi_material"] = "0"
-                    loaded["flush_volumes_matrix"] = ["0"]
-                    raw_bytes = json.dumps(loaded, indent=2).encode("utf-8")
+            elif name == "Metadata/project_settings.config":
+                raw_bytes = project_settings_bytes
+                has_project_settings = True
 
-            zout.writestr(item, raw_bytes)
+            # Passa `name` (str) em vez de `item` (ZipInfo) para evitar CRC/flags obsoletos
+            zout.writestr(name, raw_bytes)
+
+        if not has_project_settings:
+            zout.writestr("Metadata/project_settings.config", project_settings_bytes)
 
     return normalized_3mf
-
-
-def _prepare_k1c_presets(
-    temp_dir: Path,
-    no_support: bool,
-) -> Tuple[Path, Path, Path]:
-    """
-    Gera os 3 JSONs de usuário herdando diretamente dos perfis oficiais da Creality K1C
-    contidos em Creality.opc e OrcaFilamentLibrary.opc.
-    """
-    machine_data = {
-        "from": "User",
-        "type": "machine",
-        "name": "lootslicer_k1c_machine",
-        "inherits": "Creality K1C 0.4 nozzle",
-        "instantiation": "true",
-    }
-
-    process_data = {
-        "from": "User",
-        "type": "process",
-        "name": "lootslicer_k1c_process",
-        "inherits": "0.20mm Standard @Creality K1C 0.4 nozzle",
-        "instantiation": "true",
-        "enable_prime_tower": "0",
-        "ironing_type": "no ironing",
-    }
-    if no_support:
-        process_data["enable_support"] = "0"
-    else:
-        process_data["enable_support"] = "1"
-        process_data["support_type"] = "normal(auto)"
-
-    filament_data = {
-        "from": "User",
-        "type": "filament",
-        "name": "lootslicer_k1c_filament",
-        "inherits": "Creality Generic PLA @K1-all",
-        "instantiation": "true",
-    }
-
-    machine_out = temp_dir / "k1c_machine.json"
-    process_out = temp_dir / "k1c_process.json"
-    filament_out = temp_dir / "k1c_filament.json"
-
-    machine_out.write_text(json.dumps(machine_data, indent=2), encoding="utf-8")
-    process_out.write_text(json.dumps(process_data, indent=2), encoding="utf-8")
-    filament_out.write_text(json.dumps(filament_data, indent=2), encoding="utf-8")
-
-    return machine_out, process_out, filament_out
 
 
 def slice_3mf(
@@ -214,7 +192,7 @@ def slice_3mf(
 ) -> List[Path]:
     """
     Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único usando
-    a árvore oficial de perfis da Creality K1C dentro de ./tmp/ e retorna os .gcode gerados.
+    o perfil plano da Creality K1C (presets/k1c_020_pla_flat.json) e retorna os .gcode gerados.
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
@@ -226,43 +204,33 @@ def slice_3mf(
         temp_root = repo_root / "tmp"
 
     orca_bin = find_orca_slicer(orca_path)
-    resources_dir = find_orca_resources(orca_bin)
+    flat_preset_path = presets_dir / "k1c_020_pla_flat.json"
+    k1c_settings = _build_k1c_project_settings(flat_preset_path, no_support=no_support)
 
     work_dir = temp_root / f"run_{uuid.uuid4().hex[:8]}"
     output_dir = work_dir / "gcode_out"
-    datadir = work_dir / "orca_data"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    _setup_datadir(presets_dir=presets_dir, datadir=datadir)
-
-    if resources_dir and (resources_dir / "profiles").is_dir():
-        try:
-            (work_dir / "profiles").symlink_to(resources_dir / "profiles", target_is_directory=True)
-        except OSError:
-            pass
+    resolved_input = input_3mf.resolve()
+    if not zipfile.is_zipfile(resolved_input):
+        resolved_input = _convert_mesh_to_3mf(
+            orca_bin=orca_bin,
+            mesh_path=resolved_input,
+            work_dir=work_dir,
+        )
 
     target_model = _normalize_3mf_single_filament(
-        input_file=input_3mf.resolve(),
+        input_file=resolved_input,
         temp_dir=work_dir,
-    )
-
-    machine_json, process_json, filament_json = _prepare_k1c_presets(
-        temp_dir=work_dir,
-        no_support=no_support,
+        k1c_settings=k1c_settings,
     )
 
     cmd = [
         orca_bin,
-        "--datadir",
-        str(datadir),
         "--slice",
         "0",
         "--outputdir",
         str(output_dir),
-        "--load-settings",
-        f"{machine_json};{process_json}",
-        "--load-filaments",
-        str(filament_json),
         str(target_model),
     ]
 
@@ -276,7 +244,7 @@ def slice_3mf(
         errors="replace",
     )
 
-    gcode_files = list(output_dir.glob("*.gcode"))
+    gcode_files = sorted(output_dir.glob("*.gcode"))
     if result.returncode != 0 or not gcode_files:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise RuntimeError(
