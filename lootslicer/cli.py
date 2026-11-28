@@ -179,7 +179,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     first = resultados[0]
     header = (
-        f"Config: Bico {first.bico_mm}mm | Camada {first.camada_mm}mm | "
+        f"\nConfig: Bico {first.bico_mm}mm | Camada {first.camada_mm}mm | "
         f"Filamento: {first.filamento} | Suporte: {first.suporte}"
     )
 
