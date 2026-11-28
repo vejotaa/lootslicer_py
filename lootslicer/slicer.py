@@ -58,15 +58,30 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
+def _extract_3mf_base_settings(input_file: Path) -> dict:
+    """Extrai Metadata/project_settings.config do .3mf para servir de base completa de parâmetros."""
+    if zipfile.is_zipfile(input_file):
+        with zipfile.ZipFile(input_file, "r") as zf:
+            if "Metadata/project_settings.config" in zf.namelist():
+                raw = zf.read("Metadata/project_settings.config").decode("utf-8", errors="replace")
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    return loaded
+    return {}
+
+
 def _prepare_k1c_presets(
+    input_file: Path,
     presets_dir: Path,
     temp_dir: Path,
     no_support: bool,
 ) -> Tuple[Path, Path, Path]:
     """
-    Extrai os perfis da K1C de um bundle .orca_printer (ou JSONs soltos em presets/)
-    e prepara machine.json, process.json (com regra de suporte) e filament.json.
+    Combina a base de parâmetros do .3mf com os perfis oficiais da K1C em presets/,
+    garantindo larguras de linha 0.4mm, filamento 1.75mm e velocidades reais da K1C.
     """
+    base_settings = _extract_3mf_base_settings(input_file)
+
     machine_data: dict = {}
     process_data: dict = {}
     filament_data: dict = {}
@@ -114,19 +129,28 @@ def _prepare_k1c_presets(
             "Exporte um pacote .orca_printer do OrcaSlicer para a pasta presets/."
         )
 
+    # 1. Máquina K1C
+    final_machine = {**base_settings, **machine_data}
     if not machine_data:
-        machine_data = {
+        final_machine.update({
             "printer_model": "Creality K1C",
             "nozzle_diameter": ["0.4"],
             "printer_extruder_id": ["1"],
             "printer_extruder_variant": ["Direct Drive Standard"],
-            "printer_settings_id": "lootslicer_k1c_machine",
-        }
+        })
 
-    # Base de velocidades e parâmetros padrão da Creality K1C (0.20mm Standard)
+    # 2. Processo K1C (0.20mm Standard + larguras de linha bico 0.4mm explícitas)
     k1c_process_defaults = {
         "layer_height": "0.2",
         "initial_layer_print_height": "0.2",
+        "line_width": "0.42",
+        "initial_layer_line_width": "0.5",
+        "outer_wall_line_width": "0.42",
+        "inner_wall_line_width": "0.45",
+        "sparse_infill_line_width": "0.45",
+        "internal_solid_infill_line_width": "0.42",
+        "top_surface_line_width": "0.42",
+        "support_line_width": "0.42",
         "wall_loops": "2",
         "top_shell_layers": "4",
         "bottom_shell_layers": "3",
@@ -144,33 +168,30 @@ def _prepare_k1c_presets(
         "outer_wall_acceleration": "5000",
         "inner_wall_acceleration": "5000",
         "travel_acceleration": "12000",
-        "print_settings_id": "lootslicer_k1c_process",
     }
-    merged_process = {**k1c_process_defaults, **process_data}
-    # Se o bundle exportado tinha 0.08mm SuperDetail por acidente, mantém 0.20mm padrão caso não haja outro processo
-    if merged_process.get("layer_height") == "0.08" and len(process_data) <= 10:
-        merged_process["layer_height"] = "0.2"
-    process_data = merged_process
+    final_process = {**base_settings, **k1c_process_defaults, **process_data}
+    if final_process.get("layer_height") == "0.08" and len(process_data) <= 10:
+        final_process["layer_height"] = "0.2"
 
-    # Garante diâmetro 1.75mm e densidade PLA padrão (evita fallback de 2.85mm do OrcaSlicer)
+    # 3. Filamento PLA 1.75mm K1C
     k1c_filament_defaults = {
         "filament_type": ["PLA"],
         "filament_diameter": ["1.75"],
         "filament_density": ["1.24"],
+        "filament_flow_ratio": ["0.98"],
         "filament_cost": ["125"],
         "nozzle_temperature": ["220"],
         "nozzle_temperature_initial_layer": ["220"],
         "hot_plate_temp": ["55"],
         "hot_plate_temp_initial_layer": ["55"],
         "filament_max_volumetric_speed": ["23"],
-        "filament_settings_id": ["lootslicer_k1c_filament"],
     }
-    filament_data = {**k1c_filament_defaults, **filament_data}
+    final_filament = {**base_settings, **k1c_filament_defaults, **filament_data}
 
     for cfg, cfg_type, cfg_name in (
-        (machine_data, "machine", "lootslicer_k1c_machine"),
-        (process_data, "process", "lootslicer_k1c_process"),
-        (filament_data, "filament", "lootslicer_k1c_filament"),
+        (final_machine, "machine", "lootslicer_k1c_machine"),
+        (final_process, "process", "lootslicer_k1c_process"),
+        (final_filament, "filament", "lootslicer_k1c_filament"),
     ):
         cfg["from"] = "User"
         cfg["type"] = cfg_type
@@ -179,18 +200,18 @@ def _prepare_k1c_presets(
         cfg.pop("inherits", None)
 
     if no_support:
-        process_data["enable_support"] = "0"
+        final_process["enable_support"] = "0"
     else:
-        process_data["enable_support"] = "1"
-        process_data["support_type"] = "normal(auto)"
+        final_process["enable_support"] = "1"
+        final_process["support_type"] = "normal(auto)"
 
     machine_out = temp_dir / "k1c_machine.json"
     process_out = temp_dir / "k1c_process.json"
     filament_out = temp_dir / "k1c_filament.json"
 
-    machine_out.write_text(json.dumps(machine_data, indent=2), encoding="utf-8")
-    process_out.write_text(json.dumps(process_data, indent=2), encoding="utf-8")
-    filament_out.write_text(json.dumps(filament_data, indent=2), encoding="utf-8")
+    machine_out.write_text(json.dumps(final_machine, indent=2), encoding="utf-8")
+    process_out.write_text(json.dumps(final_process, indent=2), encoding="utf-8")
+    filament_out.write_text(json.dumps(final_filament, indent=2), encoding="utf-8")
 
     return machine_out, process_out, filament_out
 
@@ -231,6 +252,7 @@ def slice_3mf(
             pass
 
     machine_json, process_json, filament_json = _prepare_k1c_presets(
+        input_file=input_3mf,
         presets_dir=presets_dir,
         temp_dir=work_dir,
         no_support=no_support,
