@@ -129,7 +129,7 @@ def _prepare_k1c_presets(
             "filament_settings_id": ["lootslicer_k1c_filament"],
         }
 
-for cfg, cfg_type, cfg_name in (
+    for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
         (process_data, "process", "lootslicer_k1c_process"),
         (filament_data, "filament", "lootslicer_k1c_filament"),
@@ -182,6 +182,13 @@ def slice_3mf(
     (datadir / "system").mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # Vincula profiles/ como somente-leitura dentro de work_dir mantendo cwd gravável para o 00000.log
+    if resources_dir and (resources_dir / "profiles").is_dir():
+        try:
+            (work_dir / "profiles").symlink_to(resources_dir / "profiles", target_is_directory=True)
+        except OSError:
+            pass
+
     machine_json, process_json, filament_json = _prepare_k1c_presets(
         presets_dir=presets_dir,
         temp_dir=work_dir,
@@ -205,7 +212,7 @@ def slice_3mf(
 
     result = subprocess.run(
         cmd,
-        cwd=str(resources_dir) if resources_dir else None,
+        cwd=str(work_dir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
