@@ -1,12 +1,17 @@
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import uuid
 import zipfile
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+
+_EXTRUDER_ATTR_RE = re.compile(r'\bextruder\s*=\s*"\d+"', re.IGNORECASE)
+_MMU_ATTR_RE = re.compile(r'\s*\b(?:mmu_segmentation|paint_color)\s*=\s*"[^"]*"', re.IGNORECASE)
 
 
 def find_orca_slicer(custom_path: Optional[str] = None) -> str:
@@ -58,30 +63,82 @@ def find_orca_resources(orca_bin: str) -> Optional[Path]:
     return None
 
 
-def _extract_3mf_base_settings(input_file: Path) -> dict:
-    """Extrai Metadata/project_settings.config do .3mf para servir de base completa de parâmetros."""
-    if zipfile.is_zipfile(input_file):
-        with zipfile.ZipFile(input_file, "r") as zf:
-            if "Metadata/project_settings.config" in zf.namelist():
-                raw = zf.read("Metadata/project_settings.config").decode("utf-8", errors="replace")
-                loaded = json.loads(raw)
+def _normalize_3mf_single_filament(input_file: Path, temp_dir: Path) -> Tuple[Path, dict]:
+    """
+    Converte projetos .3mf multi-cor (AMS/MMU) para 1 único filamento/extrusora dentro de temp_dir
+    e retorna (caminho_do_3mf_normalizado, base_project_settings).
+    """
+    if not zipfile.is_zipfile(input_file):
+        return input_file, {}
+
+    normalized_3mf = temp_dir / "normalized_single.3mf"
+    base_settings: dict = {}
+
+    single_item_list_keys = {
+        "filament_colour",
+        "filament_type",
+        "filament_diameter",
+        "filament_density",
+        "filament_flow_ratio",
+        "filament_cost",
+        "filament_ids",
+        "filament_settings_id",
+        "filament_vendor",
+        "filament_soluble",
+        "filament_is_support",
+        "filament_max_volumetric_speed",
+        "nozzle_temperature",
+        "nozzle_temperature_initial_layer",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+        "cool_plate_temp",
+        "cool_plate_temp_initial_layer",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+    }
+
+    with zipfile.ZipFile(input_file, "r") as zin, zipfile.ZipFile(
+        normalized_3mf, "w", compression=zipfile.ZIP_DEFLATED
+    ) as zout:
+        for item in zin.infolist():
+            raw_bytes = zin.read(item.filename)
+
+            if item.filename == "Metadata/model_settings.config":
+                xml_text = raw_bytes.decode("utf-8", errors="replace")
+                xml_text = _EXTRUDER_ATTR_RE.sub('extruder="1"', xml_text)
+                xml_text = _MMU_ATTR_RE.sub("", xml_text)
+                raw_bytes = xml_text.encode("utf-8")
+
+            elif item.filename == "Metadata/project_settings.config":
+                loaded = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 if isinstance(loaded, dict):
-                    return loaded
-    return {}
+                    for key in single_item_list_keys:
+                        val = loaded.get(key)
+                        if isinstance(val, list) and len(val) > 1:
+                            loaded[key] = [val[0]]
+                    loaded["enable_prime_tower"] = "0"
+                    loaded["single_extruder_multi_material"] = "0"
+                    loaded["flush_volumes_matrix"] = ["0"]
+                    base_settings = loaded
+                    raw_bytes = json.dumps(loaded, indent=2).encode("utf-8")
+
+            zout.writestr(item, raw_bytes)
+
+    return normalized_3mf, base_settings
 
 
 def _prepare_k1c_presets(
-    input_file: Path,
+    base_settings: dict,
     presets_dir: Path,
     temp_dir: Path,
     no_support: bool,
 ) -> Tuple[Path, Path, Path]:
     """
-    Combina a base de parâmetros do .3mf com os perfis oficiais da K1C em presets/,
-    garantindo larguras de linha 0.4mm, filamento 1.75mm e velocidades reais da K1C.
+    Combina a base limpa do .3mf com os perfis oficiais da K1C em presets/,
+    garantindo 1 único filamento PLA 1.75mm, larguras de linha 0.4mm e velocidades reais da K1C.
     """
-    base_settings = _extract_3mf_base_settings(input_file)
-
     machine_data: dict = {}
     process_data: dict = {}
     filament_data: dict = {}
@@ -129,22 +186,27 @@ def _prepare_k1c_presets(
             "Exporte um pacote .orca_printer do OrcaSlicer para a pasta presets/."
         )
 
-    # 1. Máquina K1C
     def _sanitize_dict(d: dict) -> dict:
         return {
-            k: v for k, v in d.items()
+            k: v
+            for k, v in d.items()
             if v is not None and not (isinstance(v, list) and len(v) == 0)
         }
 
-    # 1. Máquina K1C (usa diretamente as 205 chaves do .orca_printer sem contaminar com dados da Bambu Lab)
-    final_machine = dict(machine_data) if machine_data else {
-        "printer_model": "Creality K1C",
-        "nozzle_diameter": ["0.4"],
-        "printer_extruder_id": ["1"],
-        "printer_extruder_variant": ["Direct Drive Standard"],
-    }
+    # 1. Máquina K1C (extrusora única)
+    final_machine = (
+        dict(machine_data)
+        if machine_data
+        else {
+            "printer_model": "Creality K1C",
+            "nozzle_diameter": ["0.4"],
+            "printer_extruder_id": ["1"],
+            "printer_extruder_variant": ["Direct Drive Standard"],
+        }
+    )
+    final_machine["single_extruder_multi_material"] = "0"
 
-    # 2. Processo K1C (base limpa do .3mf sem vetores vazios + parâmetros 0.20mm Standard K1C)
+    # 2. Processo K1C (0.20mm Standard sem ironing nem torre de purga)
     k1c_process_defaults = {
         "layer_height": "0.2",
         "initial_layer_print_height": "0.2",
@@ -180,7 +242,7 @@ def _prepare_k1c_presets(
     if final_process.get("layer_height") == "0.08" and len(process_data) <= 10:
         final_process["layer_height"] = "0.2"
 
-    # 3. Filamento PLA 1.75mm K1C
+    # 3. Filamento único PLA 1.75mm K1C
     k1c_filament_defaults = {
         "filament_type": ["PLA"],
         "filament_diameter": ["1.75"],
@@ -235,8 +297,8 @@ def slice_3mf(
     temp_root: Optional[Path] = None,
 ) -> List[Path]:
     """
-    Fatia todas as mesas (plates) de um .3mf ou .stl forçando os presets da K1C
-    dentro de uma pasta temporária no próprio repositório e retorna os .gcode gerados.
+    Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único forçando
+    os presets da K1C dentro de ./tmp/ no próprio repositório e retorna os .gcode gerados.
     """
     if not input_3mf.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {input_3mf}")
@@ -262,8 +324,13 @@ def slice_3mf(
         except OSError:
             pass
 
+    target_model, base_settings = _normalize_3mf_single_filament(
+        input_file=input_3mf.resolve(),
+        temp_dir=work_dir,
+    )
+
     machine_json, process_json, filament_json = _prepare_k1c_presets(
-        input_file=input_3mf,
+        base_settings=base_settings,
         presets_dir=presets_dir,
         temp_dir=work_dir,
         no_support=no_support,
@@ -281,7 +348,7 @@ def slice_3mf(
         f"{machine_json};{process_json}",
         "--load-filaments",
         str(filament_json),
-        str(input_3mf.resolve()),
+        str(target_model),
     ]
 
     result = subprocess.run(
