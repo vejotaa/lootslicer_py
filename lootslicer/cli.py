@@ -1,13 +1,26 @@
 import argparse
+from dataclasses import dataclass
 import json
 import shutil
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from .calculator import OrcamentoMesa, calcular_orcamento
 from .parser import extract_plate_number, parse_gcode_metrics
 from .slicer import get_support_label, normalize_filament, normalize_support, slice_3mf
+
+
+@dataclass(frozen=True)
+class ResultadoMesa:
+    mesa: int
+    arquivo_gcode: str
+    tempo_horas: float
+    material_gramas: float
+    bico_mm: str = "0.4"
+    camada_mm: str = "0.20"
+    filamento: str = "PLA"
+    suporte: str = "normal(auto)"
 
 
 def run_pipeline(
@@ -16,12 +29,13 @@ def run_pipeline(
     lucro: float = 2.0,
     filament: str = "pla",
     support: str = "normal",
+    calc: bool = False,
     hour_cost: float = 0.8,
     material_price: float = 125.0,
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     keep_temp: bool = False,
-) -> List[OrcamentoMesa]:
+) -> List[Union[ResultadoMesa, OrcamentoMesa]]:
     """Função principal importável diretamente pela GUI do sistema maior."""
     norm_filament = normalize_filament(filament)
     norm_support = normalize_support(support)
@@ -43,24 +57,36 @@ def run_pipeline(
         ]
         indexed.sort(key=lambda item: item[0])
 
-        resultados: List[OrcamentoMesa] = []
+        resultados: List[Union[ResultadoMesa, OrcamentoMesa]] = []
         for mesa_num, gcode_path in indexed:
             tempo_h, material_g = parse_gcode_metrics(gcode_path)
-            orcamento = calcular_orcamento(
-                mesa=mesa_num,
-                arquivo_gcode=gcode_path.name,
-                printing_time=tempo_h,
-                material_usage=material_g,
-                pintura_cost=pintura,
-                lucro=lucro,
-                material_price=material_price,
-                printing_timecost=hour_cost,
-                bico_mm="0.4",
-                camada_mm="0.20",
-                filamento=norm_filament.upper(),
-                suporte=support_label,
-            )
-            resultados.append(orcamento)
+            if calc:
+                item: Union[ResultadoMesa, OrcamentoMesa] = calcular_orcamento(
+                    mesa=mesa_num,
+                    arquivo_gcode=gcode_path.name,
+                    printing_time=tempo_h,
+                    material_usage=material_g,
+                    pintura_cost=pintura,
+                    lucro=lucro,
+                    material_price=material_price,
+                    printing_timecost=hour_cost,
+                    bico_mm="0.4",
+                    camada_mm="0.20",
+                    filamento=norm_filament.upper(),
+                    suporte=support_label,
+                )
+            else:
+                item = ResultadoMesa(
+                    mesa=mesa_num,
+                    arquivo_gcode=gcode_path.name,
+                    tempo_horas=round(tempo_h, 4),
+                    material_gramas=round(material_g, 2),
+                    bico_mm="0.4",
+                    camada_mm="0.20",
+                    filamento=norm_filament.upper(),
+                    suporte=support_label,
+                )
+            resultados.append(item)
 
         return resultados
     finally:
@@ -72,15 +98,19 @@ def run_pipeline(
                 pass
 
 
-def _format_plate_block(r: OrcamentoMesa) -> str:
+def _format_plate_block(r: Union[ResultadoMesa, OrcamentoMesa]) -> str:
     """Formata uma mesa em duas colunas (Mesa/número à esquerda, dados à direita)."""
     num_str = f"{r.mesa:02d}".center(4)
-    line_top = f"Mesa │ Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g"
-    line_bot = (
-        f"{num_str} │ Custo: R$ {r.custo:.2f} | Líquido: R$ {r.valor_base:.2f} | "
-        f"Venda: R$ {r.valor_venda:.2f} | Taxa Shopee: R$ {r.taxa_shopee:.2f} | "
-        f"Lucro: R$ {r.lucro_liquido:.2f} | Margem: {r.margem:.1f}%"
-    )
+    if isinstance(r, OrcamentoMesa):
+        line_top = f"Mesa │ Tempo: {r.tempo_horas:.2f}h | Material: {r.material_gramas:.2f}g"
+        line_bot = (
+            f"{num_str} │ Custo: R$ {r.custo:.2f} | Líquido: R$ {r.valor_base:.2f} | "
+            f"Venda: R$ {r.valor_venda:.2f} | Taxa Shopee: R$ {r.taxa_shopee:.2f} | "
+            f"Lucro: R$ {r.lucro_liquido:.2f} | Margem: {r.margem:.1f}%"
+        )
+    else:
+        line_top = f"Mesa │ Tempo: {r.tempo_horas:.2f}h"
+        line_bot = f"{num_str} │ Material: {r.material_gramas:.2f}g"
     return f"{line_top}\n{line_bot}"
 
 
@@ -89,20 +119,25 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="lootslicer",
-        description="Fatiamento automatizado via OrcaSlicer (K1C) e cálculo de precificação Shopee.",
+        description="Fatiamento automatizado via OrcaSlicer (K1C) com cálculo opcional de precificação Shopee.",
     )
     parser.add_argument("arquivo", type=Path, help="Caminho para o arquivo .3mf ou .stl")
+    parser.add_argument(
+        "-c", "--calc",
+        action="store_true",
+        help="Calcula e exibe os valores de custo e precificação Shopee (desativado por padrão)",
+    )
     parser.add_argument(
         "-p", "--pintura",
         type=float,
         default=0.0,
-        help="Custo da pintura (padrão: 0)",
+        help="Custo da pintura (usado com --calc; padrão: 0)",
     )
     parser.add_argument(
         "-l", "--lucro",
         type=float,
         default=2.0,
-        help="Multiplicador de lucro (padrão: 2)",
+        help="Multiplicador de lucro (usado com --calc; padrão: 2)",
     )
     parser.add_argument(
         "-f", "--filament",
@@ -122,13 +157,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--hour-cost",
         type=float,
         default=0.8,
-        help="Custo hora-máquina em R$/h (padrão: 0.80)",
+        help="Custo hora-máquina em R$/h (usado com --calc; padrão: 0.80)",
     )
     parser.add_argument(
         "--material-price",
         type=float,
         default=125.0,
-        help="Preço do rolo de filamento em R$/kg (padrão: 125.00)",
+        help="Preço do rolo de filamento em R$/kg (usado com --calc; padrão: 125.00)",
     )
     parser.add_argument(
         "--presets-dir",
@@ -163,6 +198,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             lucro=args.lucro,
             filament=args.filament,
             support=args.support,
+            calc=args.calc,
             hour_cost=args.hour_cost,
             material_price=args.material_price,
             orca_path=args.orca_path,
