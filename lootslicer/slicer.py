@@ -41,6 +41,27 @@ def find_orca_slicer(custom_path: Optional[str] = None) -> str:
     )
 
 
+def find_orca_datadir() -> Optional[Path]:
+    """Localiza o diretório de dados do OrcaSlicer (onde fica a pasta 'system') no Linux ou Windows."""
+    env_dir = os.environ.get("ORCA_SLICER_DATADIR")
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+
+    system = platform.system()
+    if system == "Windows":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidate = Path(appdata) / "OrcaSlicer"
+            if candidate.is_dir():
+                return candidate
+    else:
+        candidate = Path.home() / ".config" / "OrcaSlicer"
+        if candidate.is_dir():
+            return candidate
+
+    return None
+
+
 def _prepare_k1c_presets(
     presets_dir: Path,
     temp_dir: Path,
@@ -90,7 +111,6 @@ def _prepare_k1c_presets(
             "Exporte um pacote .orca_printer do OrcaSlicer para a pasta presets/."
         )
 
-    # Se o bundle não incluiu machine.json (porque o perfil base da K1C não foi alterado), usa o padrão K1C
     if not machine_data:
         machine_data = {
             "inherits": "Creality K1C 0.4 nozzle",
@@ -109,7 +129,6 @@ def _prepare_k1c_presets(
             "filament_settings_id": ["Creality Generic PLA @K1C"],
         }
 
-    # Normaliza metadados para o OrcaSlicer CLI aceitar em qualquer SO
     for cfg, cfg_type, cfg_name in (
         (machine_data, "machine", "lootslicer_k1c_machine"),
         (process_data, "process", "lootslicer_k1c_process"),
@@ -119,7 +138,6 @@ def _prepare_k1c_presets(
         cfg["type"] = cfg_type
         cfg["name"] = cfg_name
 
-    # Aplica suporte normal(auto) por padrão ou desativa com -ns / --no-support
     if no_support:
         process_data["enable_support"] = "0"
     else:
@@ -154,6 +172,7 @@ def slice_3mf(
         presets_dir = Path(__file__).resolve().parent.parent / "presets"
 
     orca_bin = find_orca_slicer(orca_path)
+    datadir = find_orca_datadir()
 
     work_dir = Path(tempfile.mkdtemp(prefix="lootslicer_"))
     output_dir = work_dir / "gcode_out"
@@ -165,8 +184,11 @@ def slice_3mf(
         no_support=no_support,
     )
 
-    cmd = [
-        orca_bin,
+    cmd = [orca_bin]
+    if datadir:
+        cmd.extend(["--datadir", str(datadir)])
+
+    cmd.extend([
         "--slice",
         "0",
         "--outputdir",
@@ -176,7 +198,7 @@ def slice_3mf(
         "--load-filaments",
         str(filament_json),
         str(input_3mf.resolve()),
-    ]
+    ])
 
     result = subprocess.run(
         cmd,
