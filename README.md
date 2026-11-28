@@ -68,6 +68,7 @@ python lootslicer.py <arquivo.3mf|arquivo.stl> [opções]
 | `--material-price` | — | `float` | `125.0` | Preço do rolo de filamento em R$/kg — usado com `--calc` |
 | `--presets-dir` | — | `Path` | `./presets` | Diretório contendo os arquivos `k1c_020_*_flat.json` |
 | `--orca-path` | — | `str` | `None` | Caminho manual para o executável do OrcaSlicer |
+| `--arrange` | — | `0`, `1` | `0` | `0` preserva a disposição das mesas no fatiamento e `1` força o arranjo |
 | `--keep-temp` | — | flag | `False` | Mantém os arquivos temporários (`.3mf` normalizado e `.gcode`) em `./tmp` |
 | `--json` | — | flag | `False` | Imprime a saída em JSON estruturado ordenado por peso |
 
@@ -76,6 +77,9 @@ python lootslicer.py <arquivo.3mf|arquivo.stl> [opções]
 ```text
 # Apenas fatiar (PLA + suporte normal automático)
 python lootslicer.py modelo.3mf
+
+# Permitir que o OrcaSlicer reorganize os objetos nas mesas
+python lootslicer.py modelo.3mf --arrange 1
 
 # Fatiar e calcular precificação Shopee em PETG com suporte em árvore
 python lootslicer.py modelo.3mf -f pet -s tree -c

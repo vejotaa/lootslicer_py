@@ -228,6 +228,7 @@ def slice_3mf(
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     temp_root: Optional[Path] = None,
+    arrange: int = 0,
 ) -> List[Path]:
     """
     Fatia todas as mesas (plates) de um .3mf ou .stl em modo de filamento único usando
@@ -270,6 +271,8 @@ def slice_3mf(
     cmd = [
         orca_bin,
         "--allow-newer-file",
+        "--arrange",
+        str(arrange),
         "--slice",
         "0",
         "--outputdir",

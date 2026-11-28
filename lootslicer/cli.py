@@ -35,6 +35,7 @@ def run_pipeline(
     orca_path: Optional[str] = None,
     presets_dir: Optional[Path] = None,
     keep_temp: bool = False,
+    arrange: int = 0,
 ) -> List[Union[ResultadoMesa, OrcamentoMesa]]:
     """Função principal importável diretamente pela GUI do sistema maior."""
     norm_filament = normalize_filament(filament)
@@ -47,6 +48,7 @@ def run_pipeline(
         support=norm_support,
         orca_path=orca_path,
         presets_dir=presets_dir,
+        arrange=arrange,
     )
 
     work_dir = gcode_files[0].parent.parent
@@ -201,6 +203,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Diretório contendo os presets da K1C (padrão: ./presets)",
     )
     parser.add_argument(
+        "--arrange",
+        type=int,
+        choices=(0, 1),
+        default=0,
+        help="Arranjo no fatiamento: 0 preserva a disposição das mesas (padrão), 1 força o arranjo",
+    )
+    parser.add_argument(
         "--orca-path",
         type=str,
         default=None,
@@ -233,6 +242,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             orca_path=args.orca_path,
             presets_dir=args.presets_dir,
             keep_temp=args.keep_temp,
+            arrange=args.arrange,
         )
     except Exception as exc:
         print(f"Erro: {exc}", file=sys.stderr)
