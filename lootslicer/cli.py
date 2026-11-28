@@ -115,6 +115,34 @@ def _format_plate_block(r: Union[ResultadoMesa, OrcamentoMesa]) -> str:
     return f"{line_top}\n{line_bot}"
 
 
+def _format_hours_hm(hours: float) -> str:
+    """Converte horas decimais em formato HHhMMm arredondando para o minuto mais próximo."""
+    total_minutes = round(hours * 60)
+    h, m = divmod(total_minutes, 60)
+    return f"{h}h{m:02d}m"
+
+
+def _format_summary(resultados: List[Union[ResultadoMesa, OrcamentoMesa]]) -> str:
+    """Gera o bloco de soma total ao final das mesas."""
+    total_tempo = sum(r.tempo_horas for r in resultados)
+    total_material = sum(r.material_gramas for r in resultados)
+
+    if resultados and isinstance(resultados[0], OrcamentoMesa):
+        total_custo = sum(r.custo for r in resultados if isinstance(r, OrcamentoMesa))
+        total_venda = sum(r.valor_venda for r in resultados if isinstance(r, OrcamentoMesa))
+        total_lucro = sum(r.lucro_liquido for r in resultados if isinstance(r, OrcamentoMesa))
+        return (
+            f"Total │ Tempo: {total_tempo:.2f}h ({_format_hours_hm(total_tempo)}) "
+            f"| Material: {total_material:.2f}g | Custo: R$ {total_custo:.2f} "
+            f"| Venda: R$ {total_venda:.2f} | Lucro: R$ {total_lucro:.2f}"
+        )
+
+    return (
+        f"Total │ Tempo: {total_tempo:.2f}h ({_format_hours_hm(total_tempo)}) "
+        f"| Material: {total_material:.2f}g"
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     default_presets_dir = Path(__file__).resolve().parent.parent / "presets"
 
@@ -221,7 +249,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     blocos = [_format_plate_block(r) for r in resultados]
-    print(header + "\n\n" + "\n\n".join(blocos))
+    resumo = _format_summary(resultados)
+    print(header + "\n\n" + "\n\n".join(blocos) + "\n\n" + resumo)
     return 0
 
 
