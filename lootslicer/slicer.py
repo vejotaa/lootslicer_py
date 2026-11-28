@@ -41,6 +41,23 @@ def find_orca_slicer(custom_path: Optional[str] = None) -> str:
     )
 
 
+def find_orca_resources(orca_bin: str) -> Optional[Path]:
+    """Localiza a pasta 'resources' da instalação do OrcaSlicer (Linux e Windows)."""
+    bin_path = Path(orca_bin).resolve()
+    candidates = [
+        bin_path.parent / "resources",
+        bin_path.parent.parent / "share" / "orca-slicer" / "resources",
+        bin_path.parent.parent / "share" / "OrcaSlicer" / "resources",
+        Path("/usr/share/orca-slicer/resources"),
+        Path("/usr/share/OrcaSlicer/resources"),
+        Path("/opt/orca-slicer/resources"),
+    ]
+    for candidate in candidates:
+        if (candidate / "profiles").is_dir():
+            return candidate
+    return None
+
+
 def _prepare_k1c_presets(
     presets_dir: Path,
     temp_dir: Path,
@@ -58,7 +75,8 @@ def _prepare_k1c_presets(
     if bundles:
         with zipfile.ZipFile(bundles[0], "r") as zf:
             for member in zf.namelist():
-                if not member.lower().endswith(".json"):
+                lower_name = member.lower()
+                if not lower_name.endswith(".json") or lower_name.endswith("bundle_structure.json"):
                     continue
                 content = json.loads(zf.read(member).decode("utf-8", errors="replace"))
                 if not isinstance(content, dict):
@@ -67,22 +85,23 @@ def _prepare_k1c_presets(
                 parts = [p.lower() for p in Path(member).parts]
                 p_type = str(content.get("type", "")).lower()
 
-                if p_type == "machine" or "machine" in parts:
+                if p_type in ("machine", "printer") or "printer" in parts or "machine" in parts:
                     machine_data = content
                 elif p_type == "process" or "process" in parts:
                     process_data = content
                 elif p_type == "filament" or "filament" in parts:
                     filament_data = content
     else:
-        m_file = presets_dir / "machine.json"
-        p_file = presets_dir / "process.json"
-        f_file = presets_dir / "filament.json"
-        if m_file.is_file():
-            machine_data = json.loads(m_file.read_text(encoding="utf-8"))
-        if p_file.is_file():
-            process_data = json.loads(p_file.read_text(encoding="utf-8"))
-        if f_file.is_file():
-            filament_data = json.loads(f_file.read_text(encoding="utf-8"))
+        for fname, target in (("machine.json", "m"), ("printer.json", "m"), ("process.json", "p"), ("filament.json", "f")):
+            fpath = presets_dir / fname
+            if fpath.is_file():
+                loaded = json.loads(fpath.read_text(encoding="utf-8"))
+                if target == "m":
+                    machine_data = loaded
+                elif target == "p":
+                    process_data = loaded
+                elif target == "f":
+                    filament_data = loaded
 
     if not (machine_data or process_data or filament_data):
         raise FileNotFoundError(
@@ -119,6 +138,8 @@ def _prepare_k1c_presets(
         cfg["type"] = cfg_type
         cfg["name"] = cfg_name
         cfg["instantiation"] = "true"
+        if not cfg.get("inherits"):
+            cfg.pop("inherits", None)
 
     if no_support:
         process_data["enable_support"] = "0"
@@ -154,9 +175,12 @@ def slice_3mf(
         presets_dir = Path(__file__).resolve().parent.parent / "presets"
 
     orca_bin = find_orca_slicer(orca_path)
+    resources_dir = find_orca_resources(orca_bin)
 
     work_dir = Path(tempfile.mkdtemp(prefix="lootslicer_"))
     output_dir = work_dir / "gcode_out"
+    datadir = work_dir / "orca_data"
+    (datadir / "system").mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     machine_json, process_json, filament_json = _prepare_k1c_presets(
@@ -165,12 +189,10 @@ def slice_3mf(
         no_support=no_support,
     )
 
-    cmd = [orca_bin]
-    env_datadir = os.environ.get("ORCA_SLICER_DATADIR")
-    if env_datadir and Path(env_datadir).is_dir():
-        cmd.extend(["--datadir", env_datadir])
-
-    cmd.extend([
+    cmd = [
+        orca_bin,
+        "--datadir",
+        str(datadir),
         "--slice",
         "0",
         "--outputdir",
@@ -180,10 +202,11 @@ def slice_3mf(
         "--load-filaments",
         str(filament_json),
         str(input_3mf.resolve()),
-    ])
+    ]
 
     result = subprocess.run(
         cmd,
+        cwd=str(resources_dir) if resources_dir else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
